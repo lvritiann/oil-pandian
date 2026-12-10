@@ -7,6 +7,7 @@ const OIL_ORDER = ['0#', '92#', '95#'];
 let API = '';                      // 可选实时 API（腾讯云/本机）；空=纯 GitHub 数据包模式
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
+let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
 const DATA_URL = 'data/pandian_data.json';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
@@ -167,6 +168,14 @@ function renderDash() {
 function renderTree() {
   const sides = Object.keys(DATA.sides);
   let h = `<thead><tr><th>层级 / 位置</th><th>期初D</th><th>进货E</th><th>回罐G</th><th>枪出J</th><th>账面K</th><th>枪数</th></tr></thead><tbody>`;
+  let enterSeq = 0;                       // 子行错峰淡入延迟序号
+  const enterCls = (parentKey) => {
+    if (JUST_OPENED && parentKey === JUST_OPENED) {
+      const d = Math.min(enterSeq++, 9) * 18;
+      return ` enter" style="animation-delay:${d}ms`;
+    }
+    return '';
+  };
   sides.forEach((side, si) => {
     const tanks = tanksOf(side);
     const sd = tanks.reduce((a,t)=>a+(t.D||0),0), se = tanks.reduce((a,t)=>a+(t.E||0),0);
@@ -175,7 +184,7 @@ function renderTree() {
     const sk = tanks.reduce((a,t)=>a+tankK(t),0);
     const ng = tanks.reduce((a,t)=>a+(t.guns||[]).length,0);
     const sk1 = `side:${side}`;
-    h += `<tr class="lv1"><td><span class="tog ${EXPANDED.has(sk1)?'':'leaf'}" data-k="${sk1}">${EXPANDED.has(sk1)?'▾':'▸'}</span> ${esc(side)}区</td>
+    h += `<tr class="lv1"><td><span class="tog ${EXPANDED.has(sk1)?'open':''}" data-k="${sk1}">▸</span> ${esc(side)}区</td>
       <td>${fmt(sd)}</td><td>${fmt(se)}</td><td>${fmt(sg)}</td><td>${fmt(sj)}</td><td>${fmt(sk)}</td><td>${ng}</td></tr>`;
     if (!EXPANDED.has(sk1)) return;
 
@@ -190,7 +199,7 @@ function renderTree() {
       const ok = gts.reduce((a,t)=>a+tankK(t),0);
       const ong = gts.reduce((a,t)=>a+(t.guns||[]).length,0);
       const sk2 = `${sk1}|oil:${oil}`;
-      h += `<tr class="lv2"><td style="padding-left:26px"><span class="tog ${EXPANDED.has(sk2)?'':'leaf'}" data-k="${sk2}">${EXPANDED.has(sk2)?'▾':'▸'}</span> ${esc(oil)}</td>
+      h += `<tr class="lv2${enterCls(sk1)}"><td style="padding-left:26px"><span class="tog ${EXPANDED.has(sk2)?'open':''}" data-k="${sk2}">▸</span> ${esc(oil)}</td>
         <td>${fmt(od)}</td><td>${fmt(oe)}</td><td>${fmt(og)}</td><td>${fmt(oj)}</td><td>${fmt(ok)}</td><td>${ong}</td></tr>`;
       if (!EXPANDED.has(sk2)) return;
 
@@ -198,20 +207,26 @@ function renderTree() {
         const tg = (t.guns||[]).reduce((x,g)=>x+(g.G||0),0);
         const tj = (t.guns||[]).reduce((x,g)=>x+gunJ(g),0);
         const sk3 = `${sk2}|tank:${t.tank}`;
-        h += `<tr class="lv3"><td style="padding-left:48px"><span class="tog ${EXPANDED.has(sk3)?'':'leaf'}" data-k="${sk3}">${EXPANDED.has(sk3)?'▾':'▸'}</span> ${esc(t.tank)}</td>
+        h += `<tr class="lv3${enterCls(sk2)}"><td style="padding-left:48px"><span class="tog ${EXPANDED.has(sk3)?'open':''}" data-k="${sk3}">▸</span> ${esc(t.tank)}</td>
           <td>${fmt(t.D)}</td><td>${fmt(t.E)}</td><td>${fmt(tg)}</td><td>${fmt(tj)}</td><td>${fmt(tankK(t))}</td><td>${(t.guns||[]).length}</td></tr>`;
         if (!EXPANDED.has(sk3)) return;
         (t.guns||[]).forEach(g => {
-          h += `<tr class="lv3"><td style="padding-left:74px;color:#5A6B80">${esc(g.gun_no)}# 枪</td>
+          h += `<tr class="lv3${enterCls(sk3)}"><td style="padding-left:74px;color:#5A6B80">${esc(g.gun_no)}# 枪</td>
             <td>—</td><td>—</td><td>${fmt(g.G)}</td><td>${fmt(gunJ(g))}</td>
             <td style="font-size:10px;color:#5A6B80">期初 ${fmt(g.H)} → 期末 ${fmt(g.I)}</td><td>1</td></tr>`;
         });
       });
     });
   });
+  JUST_OPENED = null;
   $('tree').innerHTML = h + '</tbody>';
-  document.querySelectorAll('.tree .tog:not(.leaf)').forEach(el => {
-    el.onclick = () => { const k = el.dataset.k; EXPANDED.has(k) ? EXPANDED.delete(k) : EXPANDED.add(k); renderTree(); };
+  document.querySelectorAll('.tree .tog').forEach(el => {
+    el.onclick = () => {
+      const k = el.dataset.k;
+      JUST_OPENED = EXPANDED.has(k) ? null : k;   // 仅"展开"才播放入场动画
+      EXPANDED.has(k) ? EXPANDED.delete(k) : EXPANDED.add(k);
+      renderTree();
+    };
   });
 }
 function expandAll() {
@@ -309,6 +324,9 @@ function setupDrop(zoneId, inputId, handler, acceptHint) {
     depth = 0; z.classList.remove('dragover');
     const files = e.dataTransfer && e.dataTransfer.files;
     if (!files || !files.length) { alert(acceptHint); return; }
+    // 接收成功脉冲（0.42s 后自动移除，避免影响下次拖入）
+    z.classList.add('received');
+    setTimeout(() => z.classList.remove('received'), 480);
     await handler(files);
   });
 }
