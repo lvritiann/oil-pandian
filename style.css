@@ -97,6 +97,15 @@ body{
 .field select:focus,.field input:focus{outline:none;border-color:var(--amber-dim);
   box-shadow:0 0 0 2px var(--amber-glow)}
 .field input[type=file]{width:100%;font-size:11px;color:var(--muted)}
+/* 拖拽投放区 */
+.dropzone{border:1px dashed var(--line);border-radius:3px;padding:11px;cursor:pointer;
+  transition:border-color .15s var(--ease),background .15s var(--ease),box-shadow .15s var(--ease)}
+.dropzone:hover{border-color:var(--amber-dim)}
+.dropzone.dragover{border-color:var(--amber);background:rgba(255,161,27,.07);
+  box-shadow:inset 0 0 0 1px var(--amber-glow),0 0 16px var(--amber-glow)}
+.dz-hint{font-family:var(--mono);font-size:10.5px;color:var(--muted);text-align:center;
+  padding:8px 0 4px;letter-spacing:.04em}
+.dropzone.dragover .dz-hint{color:var(--amber)}
 .field input[type=file]::file-selector-button{
   font-family:var(--din);font-size:11px;padding:4px 10px;margin-right:8px;cursor:pointer;
   background:var(--panel-2);color:var(--amber);border:1px solid var(--line);border-radius:2px;
