@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>成品油抽盘工作台</title>
+<link rel="stylesheet" href="style.css">
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand"><span class="bar"></span><h1>成品油抽盘工作台</h1><span class="tag">在线 · 可下钻</span></div>
+  <div class="api-row">
+    <label>数据服务地址（可选）</label>
+    <input id="apiBase" value="" placeholder="留空=读 GitHub 数据包；填腾讯云/本机 API 则实时拉取">
+    <span class="api-dot" id="apiDot" title="数据源状态"></span>
+    <span id="apiState" class="api-state">检测中…</span>
+    <button id="btnFetch" class="primary" style="width:auto;padding:6px 16px">⬇ 导入数据</button>
+  </div>
+  <div id="apiTip" class="api-tip">数据链路：PY 脚本定时抓金山 → 推 GitHub 仓库 → 本页直接读取（零令牌、不依赖本机开机）。照片/流水可填腾讯云接收地址后上传。</div>
+</div>
+
+<div class="workspace">
+  <!-- 左：控制台 -->
+  <aside class="panel console">
+    <h2>抽盘设置</h2>
+    <div class="field">
+      <label>油站</label>
+      <select id="station"><option value="">加载中…</option></select>
+    </div>
+    <div class="field">
+      <label>会计月起始</label>
+      <select id="acctMonth"></select>
+      <div class="hint">会计月 = 26 日 → 次月 25 日，标签取止月</div>
+    </div>
+    <div class="field">
+      <label>抽盘日期</label>
+      <input type="date" id="pandianDate" value="2026-12-09">
+    </div>
+    <div class="field">
+      <label>抽盘时点</label>
+      <input type="time" id="pandianTime" value="12:00">
+    </div>
+    <div id="fetchMsg" class="fetch-msg"></div>
+
+    <div class="divider"></div>
+    <h2>现场资料上传</h2>
+    <div class="field">
+      <label>流水文件（Excel/CSV）</label>
+      <input type="file" id="flowFile" accept=".xlsx,.xls,.csv">
+      <div id="flowList" class="file-list"></div>
+    </div>
+    <div class="field">
+      <label>液位仪照片（可多张）</label>
+      <input type="file" id="photoFile" accept="image/*" multiple>
+      <div id="photoGrid" class="photo-grid"></div>
+    </div>
+  </aside>
+
+  <!-- 右：数据区 -->
+  <main class="panel main">
+    <div id="empty" class="empty">
+      <div class="empty-icon">⛽</div>
+      <h3>选择油站与会计月，点「导入数据」</h3>
+      <p>系统将从金山在线调取泵码数、期初库存、当月卸油数据，一直到抽盘当日当时当分。</p>
+    </div>
+
+    <div id="dash" style="display:none">
+      <div class="dash-head">
+        <div><h2 id="dashTitle">—</h2><div id="dashSub" class="dash-sub"></div></div>
+        <div class="dash-btns">
+          <button onclick="expandAll()">全部展开</button>
+          <button onclick="collapseAll()">全部收起</button>
+          <button class="accent" onclick="genSheet()">生成抽盘表</button>
+          <button class="primary" onclick="window.print()">打印</button>
+        </div>
+      </div>
+      <div class="kpis" id="kpis"></div>
+      <div class="tree-wrap"><table class="tree" id="tree"></table></div>
+    </div>
+
+    <div id="sheetArea" style="display:none"></div>
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
