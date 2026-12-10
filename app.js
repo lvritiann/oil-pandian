@@ -264,9 +264,73 @@ $('photoFile').addEventListener('change', async e => {
     try {
       const j = await uploadFile(f, 'photo');
       const url = j.local ? j.url : j.url;
+      const data64 = await new Promise((res, rej) => {
+        const fr = new FileReader();
+        fr.onload = () => res(fr.result.split(',')[1]); fr.onerror = rej;
+        fr.readAsDataURL(f);
+      });
+      PHOTOS.push({name: f.name, data64});
       grid.innerHTML += `<a href="${url}" target="_blank"><img src="${url}" title="${esc(f.name)}"></a>`;
     } catch (er) {}
   }
+});
+
+/* ---------- AI 识别液位仪读数（本机 API + 视觉大模型，key 不进前端） ---------- */
+let PHOTOS = [];            // {name, data64}
+let RECOG = [];             // [{tank, liters, matched}]
+const tankKey = s => String(s || '').replace(/南站|北站|罐号|罐/g, '').replace(/#/g, '').trim();
+async function aiRecog() {
+  const btn = $('btnRecog'), box = $('recogResult'), rows = $('recogRows');
+  if (!PHOTOS.length) { alert('请先上传液位仪照片'); return; }
+  btn.disabled = true; btn.textContent = '🔍 识别中（' + PHOTOS.length + ' 张）…';
+  RECOG = [];
+  box.style.display = 'block';
+  rows.innerHTML = '<div style="color:var(--muted);font-size:11px">正在调视觉模型读图…</div>';
+  try {
+    for (const p of PHOTOS) {
+      const r = await fetch(API + '/api/recognize', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({photo64: p.data64})
+      });
+      const j = await r.json();
+      if (j.error) throw new Error(j.error);
+      (j.tanks || []).forEach(t => RECOG.push(t));
+    }
+    renderRecog();
+  } catch (e) {
+    rows.innerHTML = `<div style="color:var(--bad);font-size:11.5px">❌ ${esc(e.message || '识别失败')}</div>`;
+  }
+  btn.disabled = false; btn.textContent = '🔍 AI 识别读数';
+}
+function renderRecog() {
+  const rows = $('recogRows');
+  if (!RECOG.length) { rows.innerHTML = '<div style="color:var(--bad);font-size:11.5px">模型未识别到罐读数，请换更清晰的照片或手动填 L。</div>'; return; }
+  const cur = DATA ? new Set([...tanksOfSideAll()].map(t => tankKey(t.tank))) : null;
+  rows.innerHTML = RECOG.map((t, i) => {
+    const hit = !cur || cur.has(tankKey(t.tank));
+    return `<div class="recog-row"><span class="rt">${esc(t.tank)}${hit ? '' : ' <span class="miss">未匹配本站罐号，请核对</span>'}</span>
+      <input value="${t.liters}" data-i="${i}" oninput="RECOG[${i}].liters=parseFloat(this.value)||0"></div>`;
+  }).join('');
+}
+function* tanksOfSideAll() { if (DATA) for (const s of Object.keys(DATA.sides)) yield* tanksOf(s); }
+$('btnRecog').addEventListener('click', aiRecog);
+$('btnApplyL').addEventListener('click', () => {
+  if (!DATA) { alert('请先导入站点数据'); return; }
+  let applied = 0;
+  const byKey = {};
+  RECOG.forEach(t => { byKey[tankKey(t.tank)] = t.liters; });
+  for (const side of Object.keys(DATA.sides)) {
+    for (const t of tanksOf(side)) {
+      const v = byKey[tankKey(t.tank)];
+      if (v != null) { LVALUES[`${side}|${t.tank}`] = v; applied++; }
+    }
+  }
+  if (!applied) { alert('识别罐号与本站罐号无一匹配，请核对'); return; }
+  $('recogResult').style.display = 'none';
+  if ($('sheetArea').style.display !== 'none') genSheet(); else genSheet();
+  const ok = $('fetchMsg');
+  ok.className = 'fetch-msg ok';
+  ok.textContent = `✅ 已按识别结果填入 ${applied} 个罐的 L，M 盈亏已重算——请抽查复核。`;
 });
 async function loadUploads() {
   // 预留：读取已上传清单（流水/照片）用于本次抽盘关联
