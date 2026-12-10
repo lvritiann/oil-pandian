@@ -128,6 +128,15 @@ button.accent{background:transparent;color:var(--amber);border-color:rgba(255,16
 .photo-grid img{width:100%;height:62px;object-fit:cover;border:1px solid var(--line);
   border-radius:2px;cursor:zoom-in;filter:saturate(.92);transition:border-color .15s var(--ease)}
 .photo-grid img:hover{border-color:var(--amber)}
+/* AI 识别结果核对面板 */
+.recog-box{margin-top:9px;border:1px solid var(--line);border-left:2px solid var(--amber);
+  border-radius:0 2px 2px 0;background:var(--bg-2);padding:9px}
+.recog-title{font-family:var(--din);font-size:10.5px;letter-spacing:.14em;color:var(--muted);margin-bottom:7px}
+.recog-row{display:flex;align-items:center;gap:7px;margin-bottom:5px;font-family:var(--mono);font-size:12px}
+.recog-row .rt{flex:1;color:var(--text-mid)}
+.recog-row input{width:110px;font-family:var(--mono);font-size:12px;padding:4px 7px;background:var(--input-bg);
+  border:1px solid var(--amber-dim);border-radius:2px;color:var(--amber);text-align:right}
+.recog-row .miss{color:var(--bad);font-size:10.5px}
 
 /* ---------- 数据区 ---------- */
 .main{padding:20px;min-height:600px}
