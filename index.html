@@ -45,14 +45,16 @@
 
     <div class="divider"></div>
     <h2>现场资料上传</h2>
-    <div class="field">
-      <label>流水文件（Excel/CSV）</label>
-      <input type="file" id="flowFile" accept=".xlsx,.xls,.csv">
+    <div class="field dropzone" id="flowDrop">
+      <label>流水文件（Excel / CSV）</label>
+      <div class="dz-hint">拖到这里，或点击选择</div>
+      <input type="file" id="flowFile" accept=".xlsx,.xls,.csv" hidden>
       <div id="flowList" class="file-list"></div>
     </div>
-    <div class="field">
+    <div class="field dropzone" id="photoDrop">
       <label>液位仪照片（可多张）</label>
-      <input type="file" id="photoFile" accept="image/*" multiple>
+      <div class="dz-hint">拖到这里，或点击选择（可一次多张）</div>
+      <input type="file" id="photoFile" accept="image/*" multiple hidden>
       <div id="photoGrid" class="photo-grid"></div>
       <input id="recogUrl" class="recog-url" placeholder="识别服务地址：腾讯云函数 URL（填一次即记住）">
       <button id="btnRecog" class="accent" style="width:100%;margin-top:8px">🔍 AI 识别读数</button>
