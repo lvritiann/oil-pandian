@@ -275,20 +275,37 @@ $('photoFile').addEventListener('change', async e => {
   }
 });
 
-/* ---------- AI 识别液位仪读数（本机 API + 视觉大模型，key 不进前端） ---------- */
+/* ---------- AI 识别液位仪读数（腾讯云函数 VLM，key 在云函数环境变量） ---------- */
 let PHOTOS = [];            // {name, data64}
-let RECOG = [];             // [{tank, liters, matched}]
+let RECOG = [];             // [{tank, liters}]
 const tankKey = s => String(s || '').replace(/南站|北站|罐号|罐/g, '').replace(/#/g, '').trim();
+const RECOG_KEY = 'pandian_recog_url';
+function recogUrl() { return (localStorage.getItem(RECOG_KEY) || '').trim(); }
+function initRecogUrl() {
+  const el = $('recogUrl');
+  if (el) {
+    el.value = recogUrl();
+    el.addEventListener('change', () => {
+      localStorage.setItem(RECOG_KEY, el.value.trim().replace(/\/$/, ''));
+    });
+  }
+}
 async function aiRecog() {
   const btn = $('btnRecog'), box = $('recogResult'), rows = $('recogRows');
   if (!PHOTOS.length) { alert('请先上传液位仪照片'); return; }
+  const cloud = recogUrl();
+  const endpoint = cloud || (API ? API + '/api/recognize' : '');
+  if (!endpoint) {
+    box.style.display = 'block';
+    rows.innerHTML = '<div style="color:var(--bad);font-size:11.5px">未配置识别服务：请在上方填腾讯云函数 URL（或顶栏填本机数据服务地址）。</div>';
+    return;
+  }
   btn.disabled = true; btn.textContent = '🔍 识别中（' + PHOTOS.length + ' 张）…';
-  RECOG = [];
-  box.style.display = 'block';
+  RECOG = []; box.style.display = 'block';
   rows.innerHTML = '<div style="color:var(--muted);font-size:11px">正在调视觉模型读图…</div>';
   try {
     for (const p of PHOTOS) {
-      const r = await fetch(API + '/api/recognize', {
+      const r = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({photo64: p.data64})
       });
@@ -407,5 +424,6 @@ function onL(el) {
 
 /* ---------- 启动 ---------- */
 initMonths();
+initRecogUrl();
 API = $('apiBase').value.trim();
 ping();
