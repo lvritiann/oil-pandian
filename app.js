@@ -248,19 +248,25 @@ async function uploadFile(file, kind) {
   });
   return r.json();
 }
-$('flowFile').addEventListener('change', async e => {
+/* 流水处理 */
+async function handleFlowFiles(files) {
   const list = $('flowList');
-  for (const f of e.target.files) {
+  const ok = [...files].filter(f => /\.(xlsx|xls|csv)$/i.test(f.name));
+  if (!ok.length) { alert('请选择 Excel / CSV 流水文件（.xlsx .xls .csv）'); return; }
+  for (const f of ok) {
     try {
       const j = await uploadFile(f, 'flow');
-      if (j.local) list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <span style="color:#8A5A00">本地暂存（未配腾讯云地址）</span></div>`;
+      if (j.local) list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <span style="color:#C77E12">本地暂存（未配归档地址）</span></div>`;
       else list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <a href="${j.url}" target="_blank">打开</a></div>`;
     } catch (er) { list.innerHTML += `<div class="file-item">❌ ${esc(f.name)} 上传失败</div>`; }
   }
-});
-$('photoFile').addEventListener('change', async e => {
+}
+/* 照片处理 */
+async function handlePhotoFiles(files) {
   const grid = $('photoGrid');
-  for (const f of e.target.files) {
+  const ok = [...files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|bmp|heic)$/i.test(f.name));
+  if (!ok.length) { alert('请选择图片文件（jpg / png / webp）'); return; }
+  for (const f of ok) {
     try {
       const j = await uploadFile(f, 'photo');
       const url = j.local ? j.url : j.url;
@@ -273,7 +279,46 @@ $('photoFile').addEventListener('change', async e => {
       grid.innerHTML += `<a href="${url}" target="_blank"><img src="${url}" title="${esc(f.name)}"></a>`;
     } catch (er) {}
   }
-});
+}
+$('flowFile').addEventListener('change', e => { handleFlowFiles(e.target.files); e.target.value = ''; });
+$('photoFile').addEventListener('change', e => { handlePhotoFiles(e.target.files); e.target.value = ''; });
+
+/* ---------- 拖拽上传（流水 / 照片） ---------- */
+function setupDrop(zoneId, inputId, handler, acceptHint) {
+  const z = $(zoneId), inp = $(inputId);
+  if (!z || !inp) return;
+  // 点击整块 = 打开文件框；点链接不触发
+  z.addEventListener('click', e => {
+    if (e.target.tagName === 'A' || e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON') return;
+    inp.click();
+  });
+  let depth = 0;
+  ['dragenter', 'dragover'].forEach(ev => z.addEventListener(ev, e => {
+    e.preventDefault(); e.stopPropagation();
+    if (ev === 'dragenter') depth++;
+    z.classList.add('dragover');
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  }));
+  z.addEventListener('dragleave', e => {
+    e.preventDefault(); e.stopPropagation();
+    depth = Math.max(0, depth - 1);
+    if (depth === 0) z.classList.remove('dragover');
+  });
+  z.addEventListener('drop', async e => {
+    e.preventDefault(); e.stopPropagation();
+    depth = 0; z.classList.remove('dragover');
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (!files || !files.length) { alert(acceptHint); return; }
+    await handler(files);
+  });
+}
+setupDrop('flowDrop', 'flowFile', handleFlowFiles, '请拖入 Excel / CSV 流水文件');
+setupDrop('photoDrop', 'photoFile', handlePhotoFiles, '请拖入液位仪照片（jpg / png）');
+// 兜底：拖到页面其它位置时不要让浏览器直接打开文件
+['dragover', 'drop'].forEach(ev => window.addEventListener(ev, e => {
+  if (e.target.closest && e.target.closest('.dropzone')) return;
+  e.preventDefault();
+}));
 
 /* ---------- AI 识别液位仪读数（腾讯云函数 VLM，key 在云函数环境变量） ---------- */
 let PHOTOS = [];            // {name, data64}
