@@ -137,6 +137,9 @@ button.accent{background:transparent;color:var(--amber);border-color:rgba(255,16
 .recog-row input{width:110px;font-family:var(--mono);font-size:12px;padding:4px 7px;background:var(--input-bg);
   border:1px solid var(--amber-dim);border-radius:2px;color:var(--amber);text-align:right}
 .recog-row .miss{color:var(--bad);font-size:10.5px}
+.recog-url{width:100%;margin-top:8px;font-family:var(--mono);font-size:10.5px;padding:5px 8px;
+  background:var(--bg-2);border:1px solid var(--line);border-radius:2px;color:var(--text-mid)}
+.recog-url:focus{outline:none;border-color:var(--amber-dim)}
 
 /* ---------- 数据区 ---------- */
 .main{padding:20px;min-height:600px}
