@@ -30,6 +30,10 @@
   --din:"Bahnschrift","Segoe UI","Microsoft YaHei",sans-serif;
   --sans:"Microsoft YaHei","Segoe UI",sans-serif;
   --mono:"Cascadia Mono","Consolas","Courier New",monospace;
+  /* Apple 流体：临界阻尼 1.0/0.4s 的 Web 近似（可中断的 CSS transition） */
+  --spring:cubic-bezier(.32,.72,0,1);
+  /* 手势/拖拽轻扫：damping≈0.8，允许极轻过冲 */
+  --spring-sweep:cubic-bezier(.34,1.42,.64,1);
   --ease:cubic-bezier(.25,1,.3,1);   /* ease-out-quart */
 }
 *{box-sizing:border-box;margin:0;padding:0}
@@ -45,7 +49,9 @@ body{
 
 /* ---------- 顶栏：仪表信号条 ---------- */
 .topbar{
-  background:linear-gradient(180deg,var(--panel-2),var(--panel));
+  background:linear-gradient(180deg,rgba(28,34,44,.92),rgba(23,28,36,.92));
+  -webkit-backdrop-filter:blur(14px) saturate(1.1);
+  backdrop-filter:blur(14px) saturate(1.1);
   border-bottom:1px solid var(--line);
   padding:0 26px;position:sticky;top:0;z-index:20;
 }
@@ -97,15 +103,24 @@ body{
 .field select:focus,.field input:focus{outline:none;border-color:var(--amber-dim);
   box-shadow:0 0 0 2px var(--amber-glow)}
 .field input[type=file]{width:100%;font-size:11px;color:var(--muted)}
-/* 拖拽投放区 */
+/* 拖拽投放区：流体反馈（阻尼≈0.8，允许极轻过冲） */
 .dropzone{border:1px dashed var(--line);border-radius:3px;padding:11px;cursor:pointer;
-  transition:border-color .15s var(--ease),background .15s var(--ease),box-shadow .15s var(--ease)}
+  transition:border-color .2s var(--spring),background .2s var(--spring),
+             box-shadow .24s var(--spring),transform .24s var(--spring-sweep)}
 .dropzone:hover{border-color:var(--amber-dim)}
 .dropzone.dragover{border-color:var(--amber);background:rgba(255,161,27,.07);
-  box-shadow:inset 0 0 0 1px var(--amber-glow),0 0 16px var(--amber-glow)}
+  transform:scale(1.012);
+  box-shadow:inset 0 0 0 1px var(--amber-glow),0 0 22px var(--amber-glow),0 4px 18px rgba(0,0,0,.35)}
 .dz-hint{font-family:var(--mono);font-size:10.5px;color:var(--muted);text-align:center;
-  padding:8px 0 4px;letter-spacing:.04em}
+  padding:8px 0 4px;letter-spacing:.04em;transition:color .2s var(--spring)}
 .dropzone.dragover .dz-hint{color:var(--amber)}
+/* 接收成功脉冲 */
+@keyframes dzpulse{
+  0%{box-shadow:0 0 0 0 rgba(255,161,27,.45)}
+  55%{box-shadow:0 0 0 6px rgba(255,161,27,0)}
+  100%{box-shadow:0 0 0 0 rgba(255,161,27,0)}
+}
+.dropzone.received{animation:dzpulse .42s var(--spring)}
 .field input[type=file]::file-selector-button{
   font-family:var(--din);font-size:11px;padding:4px 10px;margin-right:8px;cursor:pointer;
   background:var(--panel-2);color:var(--amber);border:1px solid var(--line);border-radius:2px;
@@ -115,9 +130,13 @@ button{
   font-family:var(--din);font-size:12.5px;font-weight:600;letter-spacing:.1em;
   padding:8px 14px;border-radius:2px;border:1px solid var(--line);
   background:var(--panel-2);color:var(--text-mid);cursor:pointer;
-  transition:border-color .15s var(--ease),color .15s var(--ease),background .15s var(--ease);
+  transition:border-color .16s var(--spring),color .16s var(--spring),
+             background .16s var(--spring),transform .2s var(--spring),box-shadow .2s var(--spring);
 }
 button:hover{border-color:var(--amber-dim);color:var(--amber);background:var(--row-hi)}
+/* 即时按压反馈：按下瞬间收缩，松开弹回（可中断） */
+button:active{transform:scale(.965);box-shadow:none;transition-duration:.06s}
+button:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 button.primary{width:100%;background:var(--amber);color:#171106;border-color:var(--amber);padding:11px;
   box-shadow:0 2px 14px var(--amber-glow)}
 button.primary:hover{background:#FFB03E;color:#171106}
@@ -191,9 +210,13 @@ table.tree tr.lv3 td{color:var(--muted)}
 table.tree tbody tr{transition:background .12s var(--ease)}
 table.tree tbody tr:hover td{background:var(--row-hi)}
 table.tree .tog{cursor:pointer;user-select:none;color:var(--amber);font-weight:700;display:inline-block;
-  width:14px;transition:transform .18s var(--ease)}
+  width:14px;transition:transform .26s var(--spring)}
+table.tree .tog.open{transform:rotate(90deg)}
 table.tree .tog.leaf{color:var(--line);cursor:default}
 table.tree tr.lv3 td:first-child{padding-left:74px}
+/* 展开时子行错峰淡入（弹簧，可中断） */
+@keyframes rowin{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+table.tree tr.enter{animation:rowin .28s var(--spring) both}
 .neg{color:var(--bad)!important;font-weight:700}
 
 /* ---------- 抽盘表（屏幕预览=暗色，打印=白底） ---------- */
@@ -218,15 +241,22 @@ table.ptable input.L:focus{outline:none;border-color:var(--amber)}
 table.ptable tr.sign td{border-top:2px solid var(--amber-dim);text-align:left;height:27px;
   padding-left:8px;font-size:10.5px;color:var(--muted);font-family:var(--sans)}
 
-/* ---------- 响应式 ---------- */
+/* ---------- 桌面优先：不做手机端适配（仅小窗兜底为单列） ---------- */
 @media(max-width:1150px){
   .workspace{grid-template-columns:1fr}
   .console{position:static}
-  .kpis{grid-template-columns:repeat(4,1fr)}
-  .kpi:nth-child(5){border-right:none}
-  .kpi:nth-child(n+5){border-top:1px solid var(--line-soft)}
 }
-@media(max-width:640px){.kpis{grid-template-columns:repeat(2,1fr)}.kpi:nth-child(5){border-right:1px solid var(--line-soft)}.kpi:nth-child(n+3){border-top:1px solid var(--line-soft)}}
+
+/* ---------- 无障碍：减弱动效 / 增强对比 ---------- */
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;
+    transition-duration:.001ms!important;scroll-behavior:auto!important}
+  .dropzone.dragover{transform:none}
+}
+@media(prefers-contrast:more){
+  :root{--line:#3C4658;--line-soft:#333B4C;--muted:#98A3B8}
+  button:focus-visible{outline-width:3px}
+}
 
 /* ---------- 打印：白底正式表单 ---------- */
 @media print{
