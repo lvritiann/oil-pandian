@@ -54,6 +54,12 @@
       <label>液位仪照片（可多张）</label>
       <input type="file" id="photoFile" accept="image/*" multiple>
       <div id="photoGrid" class="photo-grid"></div>
+      <button id="btnRecog" class="accent" style="width:100%;margin-top:8px">🔍 AI 识别读数</button>
+      <div id="recogResult" class="recog-box" style="display:none">
+        <div class="recog-title">识别结果（核对后填入）</div>
+        <div id="recogRows"></div>
+        <button id="btnApplyL" class="primary" style="margin-top:8px">✓ 确认填入 L 列</button>
+      </div>
     </div>
   </aside>
 
