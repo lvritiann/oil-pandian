@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>成品油抽盘工作台</title>
-<link rel="stylesheet" href="style.css?v=20261211h">
+<title>高速延长成品油月度抽盘</title>
+<link rel="stylesheet" href="style.css?v=20261212a">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
@@ -13,15 +14,16 @@
 <!-- ============ 顶栏 ============ -->
 <header class="topbar">
   <div class="brand">
-    <div class="logo">⛽</div>
-    <div>
-      <h1>成品油抽盘工作台</h1>
-      <div class="brand-sub">FUEL INVENTORY AUDIT TERMINAL</div>
+    <div class="brand-mark"><img src="logo.png" alt="陕西交控 · 延长石油"></div>
+    <div class="brand-text">
+      <div class="brand-eyebrow"><span class="eyebrow-line"></span>SHAANXI EXPRESSWAY · YANCHANG PETROLEUM</div>
+      <h1>高速延长成品油月度抽盘</h1>
+      <div class="brand-sub"><span>MONTHLY FUEL INVENTORY AUDIT</span><span class="sub-sep">/</span><span>月度抽盘作业终端</span></div>
     </div>
   </div>
   <div class="top-meta">
-    <span class="dot" id="apiDot"></span>
-    <span id="apiState">正在读取数据…</span>
+    <div class="meta-badge"><span class="meta-label">会计月</span><b id="topAcctMonth">—</b></div>
+    <div class="meta-live"><span class="dot" id="apiDot"></span><span id="apiState">正在读取数据…</span></div>
   </div>
 </header>
 
@@ -161,6 +163,6 @@
   </div>
 </details>
 
-<script src="app.js?v=20261211h"></script>
+<script src="app.js?v=20261212a"></script>
 </body>
 </html>
