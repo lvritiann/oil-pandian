@@ -536,8 +536,17 @@ async function aiRecog() {
       (j.tanks || []).forEach(t => RECOG.push({...t, side: p.side || ''}));
       // 云函数拦截的"标准体积"罐：记下来，末尾提醒用户改用正确字段的照片
       if (j.rejected && j.rejected.length) (window.__rejected || (window.__rejected = [])).push(...j.rejected);
+      // 云函数双通道：主通道挂了自动切智谱，只在真的切换时给用户一句提示
+      if (j.provider === 'fallback') window.__providerFallback = true;
     }
     renderRecog();
+    if (window.__providerFallback) {
+      const tip2 = document.createElement('div');
+      tip2.className = 'recog-provider-tip';
+      tip2.textContent = '✅ 主识别服务暂不可用，已自动切换到备用识别通道完成读数。';
+      rows.appendChild(tip2);
+      window.__providerFallback = false;
+    }
     if (window.__rejected && window.__rejected.length) {
       const tip = document.createElement('div');
       tip.className = 'recog-reject-tip';
