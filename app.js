@@ -2,8 +2,10 @@
 const $ = id => document.getElementById(id);
 const r2 = x => Math.round((x + 1e-9) * 100) / 100;
 const fmt = x => (x == null || isNaN(x)) ? '' : Number(x).toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const fmtP = x => (x == null || isNaN(x)) ? '—' : fmt(x);   // 期末待定显示破折号（不冒充 0）
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const OIL_ORDER = ['0#', '92#', '95#'];
+let PUMP_IN = false;   // 是否已导入流水（期末泵码已定）；读取阶段 false，期末数据一律留空
 let API = '';                      // 可选实时 API（腾讯云/本机）；空=纯 GitHub 数据包模式
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
@@ -61,13 +63,18 @@ function showSteps() {
   ['cardStep2','cardStep3','cardStep4'].forEach(id => { const el = $(id); if (el) el.style.display = ''; });
 }
 function showDataNote(m) {
-  // 快照信息自动取自数据包，用户无需填日期/时点
+  // 期初数据的抓数时点（只读快照，不是盘点时刻）；盘点时刻在导入流水后才确定
   const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
   const day = m.snapshot_day != null ? m.snapshot_day : (STATIC && STATIC.snapshot_day);
-  const stamp = m.snapshot || (acct && day != null ? `${acct} 会计月 · ${day} 日 12:00` : '');
-  const gen = STATIC && STATIC.generated_at ? `　抓取于 ${STATIC.generated_at}` : '';
+  const base = (acct && day != null) ? `${acct} 会计月 · ${day} 日` : '';
+  const gen = STATIC && STATIC.generated_at ? `　期初数据抓取于 ${STATIC.generated_at}` : '';
   const warn = m.data_note ? `<span style="color:#FF6B6B">　⚠ ${esc(m.data_note)}</span>` : '';
-  $('dataNoteText').innerHTML = `会计月 <b style="color:#FFA11B">${esc(acct || '—')}</b>　·　抽盘时点 <b style="color:#FFA11B">${esc(stamp)}</b>${gen}${warn}`;
+  // 盘点时刻：仅当已导入流水且有流水末笔时刻才显示真实值
+  const havePump = PUMP_IN && FLOW_TIME && FLOW_TIME !== '上传时刻' && FLOW_TIME !== '预处理时刻';
+  const moment = havePump
+    ? `　·　盘点时刻 <b style="color:#3ECF8E">${esc(FLOW_TIME)}</b>（取自流水末笔）`
+    : `　·　盘点时刻 <b style="color:#8892A6">待导入流水后确定</b>`;
+  $('dataNoteText').innerHTML = `会计月 <b style="color:#FFA11B">${esc(acct || '—')}</b>　·　期初基准 <b style="color:#FFA11B">${esc(base)}</b>${gen}${moment}${warn}`;
 }
 async function fetchData() {
   const station = $('station').value;
@@ -116,6 +123,18 @@ async function fetchData() {
 function afterLoad() {
   EXPANDED.clear();
   LVALUES = {};
+  // 换站 / 重读：清空期末相关状态，回到"只有期初数据"的干净起点
+  PUMP_IN = false;
+  FLOW_PUMPS = {}; FLOW_TIME = '';
+  PHOTOS = []; RECOG = [];
+  // 抹掉数据包自带的期末泵码快照——读取阶段期末一律为空，只能由导入流水产生
+  for (const side of Object.keys(DATA.sides)) {
+    for (const t of tanksOf(side)) { for (const g of (t.guns || [])) { g.I = null; } }
+  }
+  const fr = $('flowResult'); if (fr) fr.style.display = 'none';
+  const rr = $('recogResult'); if (rr) rr.style.display = 'none';
+  const pg = $('photoGrid'); if (pg) pg.innerHTML = '';
+  const fl = $('flowList'); if (fl) fl.innerHTML = '';
   showSteps();
   showDataNote(DATA.meta || {});
   renderDash();
@@ -127,10 +146,12 @@ $('btnFetch').addEventListener('click', fetchData);
 
 /* ---------- 汇总 ---------- */
 function tanksOf(side) { return Array.isArray(DATA.sides[side]) ? DATA.sides[side] : []; }
-function gunJ(g) { return r2((g.I || 0) - (g.H || 0)); }
+// 期末未取（未导入流水 / 该枪周期不符）时返回 null，显示"—"，绝不拿快照 I 或 0 冒充期末
+function gunJ(g) { return (PUMP_IN && g.I != null) ? r2(g.I - (g.H || 0)) : null; }
 function tankK(t) {
+  if (!PUMP_IN) return null;
   let j = 0, gg = 0;
-  (t.guns || []).forEach(g => { j += gunJ(g); gg += (g.G || 0); });
+  (t.guns || []).forEach(g => { j += gunJ(g) || 0; gg += (g.G || 0); });
   return r2((t.D || 0) + (t.E || 0) + (t.F || 0) + gg - j);
 }
 function sumAll() {
@@ -139,24 +160,26 @@ function sumAll() {
     for (const t of tanksOf(side)) {
       tanks++;
       D += t.D || 0; E += t.E || 0; F += t.F || 0;
-      (t.guns || []).forEach(g => { G += g.G || 0; J += gunJ(g); guns++; });
-      K += tankK(t);
+      (t.guns || []).forEach(g => { G += g.G || 0; J += gunJ(g) || 0; guns++; });
+      K += tankK(t) || 0;
     }
   }
-  return {D: r2(D), E: r2(E), F: r2(F), G: r2(G), J: r2(J), K: r2(K), guns, tanks};
+  return {D: r2(D), E: r2(E), F: r2(F), G: r2(G), J: PUMP_IN ? r2(J) : null, K: PUMP_IN ? r2(K) : null, guns, tanks};
 }
 
 /* ---------- 仪表盘 ---------- */
 function renderDash() {
   const m = DATA.meta, s = sumAll();
   const st = DATA.meta.station_name || m.station || '—';
-  $('dashTitle').textContent = `${st} · 数据总览`;
-  $('dashSub').innerHTML = `会计月至今累计　·　${s.tanks} 个罐 / ${s.guns} 支枪　·　点击 <b style="color:#FFA11B">▸</b> 逐级下钻到油品、罐、枪`;
+  $('dashTitle').textContent = `${st} · 期初数据总览`;
+  $('dashSub').innerHTML = PUMP_IN
+    ? `${s.tanks} 个罐 / ${s.guns} 支枪　·　盘点时刻 ${esc(FLOW_TIME || '流水末笔')}　·　点击 <b style="color:#FFA11B">▸</b> 看每支枪`
+    : `会计月至今累计（期初/进货）　·　${s.tanks} 个罐 / ${s.guns} 支枪　·　<b style="color:#8892A6">枪出与账面待导入流水后生成</b>`;
   $('kpis').innerHTML = `
     <div class="kpi"><div class="k">期初库存 (L)</div><div class="v">${fmt(s.D)}</div></div>
     <div class="kpi"><div class="k">本月进货 (L)</div><div class="v">${fmt(s.E)}</div></div>
-    <div class="kpi"><div class="k">枪出数 (L)</div><div class="v">${fmt(s.J)}</div></div>
-    <div class="kpi"><div class="k">账面结存 (L)</div><div class="v">${fmt(s.K)}</div></div>`;
+    <div class="kpi"><div class="k">枪出数 (L)</div><div class="v ${PUMP_IN?'':'pending'}">${fmtP(s.J)}</div></div>
+    <div class="kpi"><div class="k">账面结存 (L)</div><div class="v ${PUMP_IN?'':'pending'}">${fmtP(s.K)}</div></div>`;
   renderTree();
 }
 
@@ -167,16 +190,16 @@ function renderTree() {
   sides.forEach(side => {
     const tanks = tanksOf(side);
     const zi = side.includes('西') || side.includes('南') ? '西（南）区' : '东（北）区';
-    const sk = r2(tanks.reduce((a,t)=>a+tankK(t),0));
+    const sk = r2(tanks.reduce((a,t)=>a+(tankK(t)||0),0));
     const ng = tanks.reduce((a,t)=>a+(t.guns||[]).length,0);
-    h += `<div class="zone-block"><div class="zone-title"><span>${esc(zi)}</span><span class="zone-sum">${tanks.length} 罐 · ${ng} 枪 · 账面 ${fmt(sk)} L</span></div>`;
+    h += `<div class="zone-block"><div class="zone-title"><span>${esc(zi)}</span><span class="zone-sum">${tanks.length} 罐 · ${ng} 枪 · 账面 ${fmtP(PUMP_IN?sk:null)} L</span></div>`;
     h += '<div class="tank-cards">';
     // 按油品顺序，每个罐一张卡
     const groups = {}; tanks.forEach(t => (groups[t.oil] = groups[t.oil] || []).push(t));
     OIL_ORDER.filter(o => groups[o]).forEach(oil => {
       groups[oil].forEach(t => {
         const K = tankK(t);
-        const tj = r2((t.guns||[]).reduce((a,g)=>a+gunJ(g),0));
+        const tj = r2((t.guns||[]).reduce((a,g)=>a+(gunJ(g)||0),0));
         const key = `${side}|${t.tank}`;
         const open = EXPANDED.has(key);
         const oilCls = (oil || '').replace('#','');
@@ -187,17 +210,17 @@ function renderTree() {
             <span class="tc-caret ${open?'open':''}">▸</span>
           </button>
           <div class="tc-body">
-            <div class="tc-k"><span>账面结存</span><b>${fmt(K)}</b><i>L</i></div>
+            <div class="tc-k"><span>账面结存</span><b>${fmtP(K)}</b><i>L</i></div>
             <div class="tc-row"><span>期初</span><b>${fmt(t.D)}</b></div>
             <div class="tc-row"><span>进货</span><b>${fmt(t.E)}</b></div>
-            <div class="tc-row"><span>枪出</span><b>${fmt(tj)}</b></div>
+            <div class="tc-row"><span>枪出</span><b>${fmtP(PUMP_IN?tj:null)}</b></div>
           </div>`;
         if (open) {
           h += '<div class="tc-guns">';
           (t.guns||[]).forEach(g => {
             h += `<div class="gun-item"><span class="gun-no">${esc(g.gun_no)}# 枪</span>
-              <span class="gun-j">走字 <b>${fmt(gunJ(g))}</b> L</span>
-              <span class="gun-pm">${fmt(g.H)} → ${fmt(g.I)}</span></div>`;
+              <span class="gun-j">走字 <b>${fmtP(gunJ(g))}</b> L</span>
+              <span class="gun-pm">期初 ${fmt(g.H)} → 期末 ${fmtP(PUMP_IN?g.I:null)}</span></div>`;
           });
           h += '</div>';
         }
@@ -342,7 +365,8 @@ function applyPumpsToData(station) {
           if (v != null && v + 0.01 < (g.H || 0)) {
             mismatched++;
             g.__mismatch = true;
-            continue;  // 不覆盖，保留原值
+            g.I = null;  // 周期不符：保持空，绝不用快照/期初冒充
+            continue;
           }
           if (v != null) { g.I = v; g.__fromFlow = true; updated++; }
           else { g.I = g.H; g.__fromFlow = false; noFlow++; }  // 无交易=期初，枪出0
@@ -357,7 +381,9 @@ function applyPumpsToData(station) {
       ${mismatched ? `<div class="fr-row" style="color:#FF6B6B"><span>⚠ 周期不符（已跳过）</span><b>${mismatched}</b></div>` : ''}
       <div class="fr-note">${mismatched ? '⚠ 有枪的流水泵码小于期初泵码——流水月份与当前会计月不符，这些枪已保留原值。请导入与当前会计月对应的流水。' : '期末泵码已更新，枪出 / 账面结存 / 盈亏已重算；下方抽盘表同步刷新。'}</div>`;
     list.innerHTML = `<div class="file-item">📄 ${esc(FLOW_TIME==='上传时刻'?'流水':'预处理 JSON')} <span style="color:#3ECF8E">✓ 已取泵码</span></div>`;
-    // 重算仪表盘/卡片/抽盘表（保留液位仪已填的 L）
+  // 期末数据此刻才生效：点亮盘点时刻，重算仪表盘/卡片/抽盘表（保留液位仪已填的 L）
+  PUMP_IN = true;
+  showDataNote(DATA.meta || {});
   renderDash(); renderTree(); genSheet();
 }
 /* 照片处理 */
@@ -527,8 +553,11 @@ function genSheet() {
   for (const side of Object.keys(DATA.sides)) {
     const zi = side.includes('西') || side.includes('南') ? '西' : '东';
     const m = DATA.meta, st = m.station_name || m.station || '';
-    h += `<div class="psheet"><h2>高速延长 ${esc(m.snapshot || '')} 加油站经营数据盘点表（${esc(st)}·${zi}区）</h2>
-      <div class="sub">单位名称：陕西高速延长石油有限责任公司　　${esc(st)}　${zi}区站</div>
+    const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
+    const titleTime = PUMP_IN && FLOW_TIME && FLOW_TIME !== '上传时刻' && FLOW_TIME !== '预处理时刻'
+      ? `盘点时刻 ${FLOW_TIME}` : `会计月 ${acct} · 期初数据`;
+    h += `<div class="psheet"><h2>${esc(st)}加油站经营数据抽盘表（${zi}区）</h2>
+      <div class="sub">单位名称：陕西高速延长石油有限责任公司　　${esc(titleTime)}　　盘点时刻以导入流水为准</div>
       <table class="ptable"><colgroup><col class="a"><col class="b"><col class="c">${'<col>'.repeat(10)}</colgroup>
       <thead><tr><th rowspan="2">油品</th><th rowspan="2">罐号</th><th rowspan="2">枪号</th>
         <th>期初库存</th><th>进货</th><th>调拨</th><th>回罐</th><th class="grp" colspan="3">泵码数（L）</th>
@@ -545,18 +574,18 @@ function genSheet() {
         const guns = t.guns || [], ng = guns.length, key = `${side}|${t.tank}`;
         h += `<td class="tank" rowspan="${ng}">${esc(t.tank)}</td>`;  // 每罐都要罐号格
         const K = tankK(t), Gt = r2(guns.reduce((a,g)=>a+(g.G||0),0));
-        const L = LVALUES[key] != null ? LVALUES[key] : K;
+        const L = LVALUES[key] != null ? LVALUES[key] : null;   // 期末库存默认空，等识别/手填，不预填账面
         guns.forEach((g, gi) => {
           h += `<td class="gun">${esc(g.gun_no)}#</td>`;
           if (gi === 0) {
             h += `<td class="tankval" rowspan="${ng}">${fmt(t.D)}</td><td class="tankval" rowspan="${ng}">${fmt(t.E)}</td>`
                + `<td class="tankval" rowspan="${ng}">${fmt(t.F||0)}</td><td class="tankval" rowspan="${ng}">${fmt(Gt)}</td>`;
           }
-          h += `<td>${fmt(g.H)}</td><td>${fmt(g.I)}</td><td>${fmt(gunJ(g))}</td>`;
+          h += `<td>${fmt(g.H)}</td><td>${fmtP(PUMP_IN?g.I:null)}</td><td>${fmtP(gunJ(g))}</td>`;
           if (gi === 0) {
-            h += `<td class="tankval" rowspan="${ng}">${fmt(K)}</td>`
-               + `<td class="tankval" rowspan="${ng}"><input class="L" value="${fmt(L)}" data-key="${key}" data-k="${K}" oninput="onL(this)"></td>`
-               + `<td class="tankval" id="M-${cssId(key)}" rowspan="${ng}">${fmt(r2(L-K))}</td>`;
+            h += `<td class="tankval" rowspan="${ng}">${fmtP(K)}</td>`
+               + `<td class="tankval" rowspan="${ng}"><input class="L" value="${fmt(L)}" placeholder="待识别/填" data-key="${key}" data-k="${K==null?'':K}" oninput="onL(this)"></td>`
+               + `<td class="tankval" id="M-${cssId(key)}" rowspan="${ng}">${(L!=null&&K!=null)?fmt(r2(L-K)):'—'}</td>`;
           }
           h += `</tr>`;
         });
@@ -565,13 +594,14 @@ function genSheet() {
       const sd=gts.reduce((a,t)=>a+(t.D||0),0), se=gts.reduce((a,t)=>a+(t.E||0),0);
       const sf=gts.reduce((a,t)=>a+(t.F||0),0);
       const sg=gts.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+(g.G||0),0),0);
-      const sj=gts.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+gunJ(g),0),0);
+      const sj=gts.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+(gunJ(g)||0),0),0);
       const sk=r2(sd+se+sf+sg-sj);
-      const sl=gts.reduce((a,t)=>a+(LVALUES[`${side}|${t.tank}`]!=null?LVALUES[`${side}|${t.tank}`]:tankK(t)),0);
+      const haveAllL = gts.every(t => LVALUES[`${side}|${t.tank}`]!=null) && PUMP_IN;
+      const sl=haveAllL ? r2(gts.reduce((a,t)=>a+LVALUES[`${side}|${t.tank}`],0)) : null;
       h += `<tr><td class="sub" colspan="2">小计</td><td class="sub"></td>
         <td class="sub">${fmt(sd)}</td><td class="sub">${fmt(se)}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
-        <td class="sub"></td><td class="sub"></td><td class="sub">${fmt(sj)}</td>
-        <td class="sub">${fmt(sk)}</td><td class="sub">${fmt(sl)}</td><td class="sub">${fmt(r2(sl-sk))}</td></tr>`;
+        <td class="sub"></td><td class="sub"></td><td class="sub">${fmtP(PUMP_IN?sj:null)}</td>
+        <td class="sub">${fmtP(PUMP_IN?sk:null)}</td><td class="sub">${fmtP(sl)}</td><td class="sub">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
     }
     h += `<tr class="sign"><td colspan="13">　　盘点人：　　　　　站长：　　　　　计量员：　　　　　时间：　　　　　监督人：</td></tr>`;
     h += `</tbody></table></div>`;
@@ -581,10 +611,19 @@ function genSheet() {
 }
 function cssId(s) { return s.replace(/[^A-Za-z0-9]/g, '_'); }
 function onL(el) {
-  const key = el.dataset.key, K = Number(el.dataset.k);
-  LVALUES[key] = parseFloat(el.value.replace(/,/g, '')) || 0;
+  const key = el.dataset.key, Kraw = el.dataset.k;
+  const val = el.value.replace(/,/g, '').trim();
+  if (!val) { delete LVALUES[key]; }
+  else { LVALUES[key] = parseFloat(val) || 0; }
   const m = document.getElementById('M-' + cssId(key));
-  if (m) { const v = r2(LVALUES[key] - K); m.textContent = fmt(v); m.className = 'tankval' + (v < 0 ? ' neg' : ''); }
+  if (m) {
+    if (Kraw === '' || !isFinite(Number(Kraw)) || LVALUES[key] == null) {
+      m.textContent = '—'; m.className = 'tankval';
+    } else {
+      const v = r2(LVALUES[key] - Number(Kraw)); m.textContent = fmt(v);
+      m.className = 'tankval' + (v < 0 ? ' neg' : '');
+    }
+  }
 }
 
 /* ---------- 启动 ---------- */
