@@ -320,26 +320,28 @@ table.ptable tr.sign td{border-top:2px solid var(--amber-dim);text-align:left;he
   .page,.topbar,.advanced{padding-left:20px;padding-right:20px}
 }
 
-/* ---------- 打印：白底正式表单 ---------- */
+/* ---------- 打印：只出抽盘表（白底正式表单） ---------- */
 @media print{
   @page{size:A4 landscape;margin:5mm}
-  .topbar,.advanced,.card-head,.kpis,.tree-wrap,.head-actions,.upload-grid,.data-note,.fetch-msg{display:none!important}
+  /* 隐藏一切，只让抽盘表本体显形：避免步骤卡壳/按钮/标题/空壳混进打印件 */
+  body *{visibility:hidden!important}
+  #sheetArea,#sheetArea *{visibility:visible!important}
+  #sheetArea{position:absolute!important;left:0!important;top:0!important;width:100%!important;margin:0!important}
   body{background:#fff!important;color:#111;font-size:11px}
-  .page{padding:0;display:block;max-width:none}
-  .card{border:none;box-shadow:none;background:#fff}
-  .card-body{padding:0}
-  #cardStep4{border:none}
-  .psheet{border:none;padding:0;background:#fff;break-after:page;page-break-after:always;margin:0}
+  .psheet{border:none;padding:0;background:#fff;break-after:page;page-break-after:always;margin:0;
+    position:relative;break-inside:avoid;page-break-inside:avoid}
   .psheet:last-of-type{break-after:auto;page-break-after:auto}
-  .psheet h2,.psheet .sub{color:#111}
-  table.ptable th,table.ptable td{border-color:#8A97A8;color:#111;height:20px}
+  .psheet h2{color:#111;font-size:15px;text-align:center;margin:0 0 6px}
+  .psheet .sub{color:#333;font-size:11px;text-align:center;margin:0 0 8px}
+  table.ptable{width:100%!important;table-layout:fixed;font-size:10.5px}
+  table.ptable th,table.ptable td{border-color:#8A97A8;color:#111;height:20px;padding:2px 3px;overflow:hidden}
   table.ptable thead th{background:#E8EFF7;color:#0F2744}
   table.ptable thead th.grp{background:#0A4B8C;color:#fff}
   table.ptable td.oil{background:#E8EFF7;color:#0A4B8C}
   table.ptable td.tank,table.ptable td.gun{background:#FAFBFD;color:#334B68}
   table.ptable td.tankval{background:#FBFCFE;color:#111}
-  table.ptable td.sub{background:#F3F6FA;color:#111}
-  table.ptable input.L{border:none;background:transparent;color:#111}
+  table.ptable td.sub{background:#E8EFF7;color:#111;font-weight:700;font-size:10px}
+  table.ptable input.L{border:none;background:transparent;color:#111;font-size:10.5px;width:100%}
   table.ptable tr.sign td{border-top-color:#0F2744;color:#111;height:34px;padding:4px 8px}
   .sign-row{gap:6px}
   .sign-item{gap:4px}
