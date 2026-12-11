@@ -6,6 +6,7 @@
 <title>成品油抽盘工作台</title>
 <link rel="stylesheet" href="style.css">
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
 <body>
 
@@ -75,8 +76,8 @@
     <div class="card-head">
       <div class="step-no">03</div>
       <div class="card-title">
-        <h2>现场资料</h2>
-        <p>拖入液位仪照片自动识别各罐读数；流水文件仅作留档（本页不解析流水）。</p>
+        <h2>现场资料 · 出盘</h2>
+        <p>拖入流水 → 按上传时刻取每支枪最后一笔泵码；拖入液位仪照片 → 识别期末库存。两者同刻，才出盘。</p>
       </div>
     </div>
     <div class="card-body upload-grid">
@@ -103,15 +104,19 @@
       <div class="upload-card">
         <div class="upload-head">
           <div class="upload-ico flow-ico">📄</div>
-          <div><h3>流水文件（留档）</h3><p>Excel / CSV · 仅登记留存，不参与本页计算</p></div>
+          <div><h3>泵码流水</h3><p>拖入消费记录 · 自动取每枪最后一笔泵码</p></div>
         </div>
         <div class="dropzone" id="flowDrop">
           <div class="dz-big">拖到这里</div>
-          <div class="dz-hint">或点击选择 · .xlsx / .xls / .csv</div>
-          <input type="file" id="flowFile" accept=".xlsx,.xls,.csv" hidden>
+          <div class="dz-hint">或点击选择 · 流水 .xlsx/.csv（≤12MB）· 预处理 .json</div>
+          <input type="file" id="flowFile" accept=".xlsx,.xls,.csv,.json" hidden>
         </div>
         <div id="flowList" class="file-list"></div>
-        <div class="flow-tip">泵码与库存数据已来自金山抓取，流水文件在此仅作现场留档凭证。</div>
+        <div id="flowResult" class="flow-result" style="display:none"></div>
+        <div class="flow-tip">
+          <b>盘点时刻</b> = 上传流水的截止时刻。系统按此刻取每支枪最后一笔泵码，覆盖期末泵码；无交易的枪按枪出 0；期初泵码不变。<br>
+          <b>流水 ≤12MB</b> 直接拖入即可；<b>超过 12MB</b>（如整月多站流水）先用 <b>tools\流水预处理.bat</b> 小软件选站导出 JSON，再拖进来。
+        </div>
       </div>
 
     </div>
