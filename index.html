@@ -8,89 +8,148 @@
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 </head>
 <body>
-<div class="topbar">
-  <div class="brand"><span class="bar"></span><h1>成品油抽盘工作台<small>FUEL INVENTORY AUDIT TERMINAL</small></h1><span class="tag">在线 · 可下钻</span></div>
-  <div class="api-row">
-    <label>数据服务地址（可选）</label>
-    <input id="apiBase" value="" placeholder="留空=读 GitHub 数据包；填腾讯云/本机 API 则实时拉取">
-    <span class="api-dot" id="apiDot" title="数据源状态"></span>
-    <span id="apiState" class="api-state">检测中…</span>
-    <button id="btnFetch" class="primary" style="width:auto;padding:6px 16px">⬇ 导入数据</button>
+
+<!-- ============ 顶栏 ============ -->
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">⛽</div>
+    <div>
+      <h1>成品油抽盘工作台</h1>
+      <div class="brand-sub">FUEL INVENTORY AUDIT TERMINAL</div>
+    </div>
   </div>
-  <div id="apiTip" class="api-tip">数据链路：PY 脚本定时抓金山 → 推 GitHub 仓库 → 本页直接读取（零令牌、不依赖本机开机）。照片/流水可填腾讯云接收地址后上传。</div>
-</div>
+  <div class="top-meta">
+    <span class="dot" id="apiDot"></span>
+    <span id="apiState">正在读取数据…</span>
+  </div>
+</header>
 
-<div class="workspace">
-  <!-- 左：控制台 -->
-  <aside class="panel console">
-    <h2>抽盘设置</h2>
-    <div class="field">
-      <label>油站</label>
-      <select id="station"><option value="">加载中…</option></select>
-    </div>
-    <div class="field">
-      <label>会计月起始</label>
-      <select id="acctMonth"></select>
-      <div class="hint">会计月 = 26 日 → 次月 25 日，标签取止月</div>
-    </div>
-    <div class="field">
-      <label>抽盘日期</label>
-      <input type="date" id="pandianDate" value="2026-12-09">
-    </div>
-    <div class="field">
-      <label>抽盘时点</label>
-      <input type="time" id="pandianTime" value="12:00">
-    </div>
-    <div id="fetchMsg" class="fetch-msg"></div>
+<div class="page">
 
-    <div class="divider"></div>
-    <h2>现场资料上传</h2>
-    <div class="field dropzone" id="flowDrop">
-      <label>流水文件（Excel / CSV）</label>
-      <div class="dz-hint">拖到这里，或点击选择</div>
-      <input type="file" id="flowFile" accept=".xlsx,.xls,.csv" hidden>
-      <div id="flowList" class="file-list"></div>
-    </div>
-    <div class="field dropzone" id="photoDrop">
-      <label>液位仪照片（可多张）</label>
-      <div class="dz-hint">拖到这里，或点击选择（可一次多张）</div>
-      <input type="file" id="photoFile" accept="image/*" multiple hidden>
-      <div id="photoGrid" class="photo-grid"></div>
-      <input id="recogUrl" class="recog-url" placeholder="识别服务地址（已内置，一般无需修改）" title="已内置腾讯云函数地址；只有换函数时才需要改这里">
-      <button id="btnRecog" class="accent" style="width:100%;margin-top:8px">🔍 AI 识别读数</button>
-      <div id="recogResult" class="recog-box" style="display:none">
-        <div class="recog-title">识别结果（核对后填入）</div>
-        <div id="recogRows"></div>
-        <button id="btnApplyL" class="primary" style="margin-top:8px">✓ 确认填入 L 列</button>
+  <!-- ============ 步骤 1：读取数据 ============ -->
+  <section class="card step-card" id="cardStep1">
+    <div class="card-head">
+      <div class="step-no">01</div>
+      <div class="card-title">
+        <h2>选择油站，读取抽盘数据</h2>
+        <p>数据由脚本每日从金山在线抓取（泵码、期初库存、当月进货、回罐），已按会计月累计到抽盘日。</p>
       </div>
     </div>
-  </aside>
-
-  <!-- 右：数据区 -->
-  <main class="panel main">
-    <div id="empty" class="empty">
-      <div class="empty-icon">⛽</div>
-      <h3>SELECT STATION → IMPORT</h3>
-      <p>左侧选择<b>油站</b>与<b>会计月</b>，点顶部<b>「导入数据」</b>——<br>系统调取泵码数、期初库存、当月卸油数据至抽盘当日当时当分，<br>可逐级下钻到罐 / 枪，生成抽盘表打印。</p>
-    </div>
-
-    <div id="dash" style="display:none">
-      <div class="dash-head">
-        <div><h2 id="dashTitle">—</h2><div id="dashSub" class="dash-sub"></div></div>
-        <div class="dash-btns">
-          <button onclick="expandAll()">全部展开</button>
-          <button onclick="collapseAll()">全部收起</button>
-          <button class="accent" onclick="genSheet()">生成抽盘表</button>
-          <button class="primary" onclick="window.print()">打印</button>
+    <div class="card-body">
+      <div class="pick-row">
+        <div class="pick-field">
+          <label>油站</label>
+          <select id="station"><option value="">加载中…</option></select>
         </div>
+        <button id="btnFetch" class="btn btn-primary btn-lg">读取抽盘数据 <span>→</span></button>
       </div>
+      <div id="fetchMsg" class="fetch-msg"></div>
+      <div class="data-note" id="dataNote">
+        <span class="note-ico">📅</span>
+        <span id="dataNoteText">数据快照信息将在读取后显示</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 步骤 2：数据总览 + 下钻 ============ -->
+  <section class="card step-card" id="cardStep2" style="display:none">
+    <div class="card-head">
+      <div class="step-no">02</div>
+      <div class="card-title">
+        <h2 id="dashTitle">数据总览</h2>
+        <p id="dashSub">点击 ▸ 逐级下钻：区 → 油品 → 罐 → 枪</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn" onclick="expandAll()">全部展开</button>
+        <button class="btn" onclick="collapseAll()">全部收起</button>
+      </div>
+    </div>
+    <div class="card-body">
       <div class="kpis" id="kpis"></div>
       <div class="tree-wrap"><table class="tree" id="tree"></table></div>
     </div>
+  </section>
 
-    <div id="sheetArea" style="display:none"></div>
-  </main>
+  <!-- ============ 步骤 3：现场资料（照片识别 + 流水留档） ============ -->
+  <section class="card step-card" id="cardStep3" style="display:none">
+    <div class="card-head">
+      <div class="step-no">03</div>
+      <div class="card-title">
+        <h2>现场资料</h2>
+        <p>拖入液位仪照片自动识别各罐读数；流水文件仅作留档（本页不解析流水）。</p>
+      </div>
+    </div>
+    <div class="card-body upload-grid">
+
+      <div class="upload-card">
+        <div class="upload-head">
+          <div class="upload-ico photo-ico">📷</div>
+          <div><h3>液位仪照片</h3><p>拖入或点击选择，可一次多张</p></div>
+        </div>
+        <div class="dropzone" id="photoDrop">
+          <div class="dz-big">拖到这里</div>
+          <div class="dz-hint">或点击选择照片 · jpg / png / webp</div>
+          <input type="file" id="photoFile" accept="image/*" multiple hidden>
+        </div>
+        <div id="photoGrid" class="photo-grid"></div>
+        <button id="btnRecog" class="btn btn-accent btn-lg">AI 识别读数</button>
+        <div id="recogResult" class="recog-box" style="display:none">
+          <div class="recog-title">识别结果 · 请核对后填入</div>
+          <div id="recogRows"></div>
+          <button id="btnApplyL" class="btn btn-primary">✓ 确认填入期末库存</button>
+        </div>
+      </div>
+
+      <div class="upload-card">
+        <div class="upload-head">
+          <div class="upload-ico flow-ico">📄</div>
+          <div><h3>流水文件（留档）</h3><p>Excel / CSV · 仅登记留存，不参与本页计算</p></div>
+        </div>
+        <div class="dropzone" id="flowDrop">
+          <div class="dz-big">拖到这里</div>
+          <div class="dz-hint">或点击选择 · .xlsx / .xls / .csv</div>
+          <input type="file" id="flowFile" accept=".xlsx,.xls,.csv" hidden>
+        </div>
+        <div id="flowList" class="file-list"></div>
+        <div class="flow-tip">泵码与库存数据已来自金山抓取，流水文件在此仅作现场留档凭证。</div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ============ 抽盘表 ============ -->
+  <section class="card step-card" id="cardStep4" style="display:none">
+    <div class="card-head">
+      <div class="step-no">04</div>
+      <div class="card-title">
+        <h2>抽盘检查表</h2>
+        <p>期末库存可直接改数字，盈亏实时重算；打印为 A4 横向，西（南）区 / 东（北）区各一页。</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn" onclick="window.print()">🖨 打印</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div id="sheetArea"></div>
+    </div>
+  </section>
+
 </div>
+
+<!-- 高级设置（折叠） -->
+<details class="advanced">
+  <summary>高级设置 · 数据源 / 识别服务（一般无需修改）</summary>
+  <div class="adv-body">
+    <div class="adv-row">
+      <label>数据服务地址（可选，留空=读 GitHub 数据包）</label>
+      <input id="apiBase" value="" placeholder="腾讯云 / 本机 API 地址，实时从金山拉取">
+    </div>
+    <div class="adv-row">
+      <label>识别服务地址（已内置腾讯云函数）</label>
+      <input id="recogUrl" class="recog-url" placeholder="已内置，一般无需修改">
+    </div>
+  </div>
+</details>
 
 <script src="app.js"></script>
 </body>
