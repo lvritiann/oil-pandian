@@ -534,8 +534,17 @@ async function aiRecog() {
       if (j.error) throw new Error(j.error);
       // 每张照片的方向标签随识别结果一起带走，填入时按此精确分流
       (j.tanks || []).forEach(t => RECOG.push({...t, side: p.side || ''}));
+      // 云函数拦截的"标准体积"罐：记下来，末尾提醒用户改用正确字段的照片
+      if (j.rejected && j.rejected.length) (window.__rejected || (window.__rejected = [])).push(...j.rejected);
     }
     renderRecog();
+    if (window.__rejected && window.__rejected.length) {
+      const tip = document.createElement('div');
+      tip.className = 'recog-reject-tip';
+      tip.textContent = '⚠ 已忽略 ' + window.__rejected.length + ' 个识别为"标准体积/V20/温控体积"的读数（' + window.__rejected.join('、') + '）——这些是折算值不是实际量，请用显示「油品体积/容量/当前量」的界面重拍。';
+      rows.appendChild(tip);
+      window.__rejected = [];
+    }
   } catch (e) {
     rows.innerHTML = `<div style="color:var(--bad);font-size:11.5px">❌ ${esc(e.message || '识别失败')}</div>`;
   }
@@ -550,9 +559,10 @@ function renderRecog() {
     const sd = t.side || '';
     const sdLabel = sd === '东（北）' ? '东/北' : sd === '西（南）' ? '西/南' : '未标';
     const sdCls = sd === '东（北）' ? 'east' : sd === '西（南）' ? 'west' : 'none';
+    const field = t.field ? `<span class="recog-field" title="AI 实际取值的字段名">${esc(t.field)}</span>` : '';
     return `<div class="recog-row">
       <button type="button" class="recog-side ${sdCls}" data-i="${i}" title="点击切换该罐方向">${sdLabel}</button>
-      <span class="rt">${esc(t.tank)}${hit ? '' : ' <span class="miss">未匹配本站罐号，请核对</span>'}</span>
+      <span class="rt">${esc(t.tank)}${field}${hit ? '' : ' <span class="miss">未匹配本站罐号，请核对</span>'}</span>
       <input value="${t.liters}" data-i="${i}" oninput="RECOG[${i}].liters=parseFloat(this.value)||0"></div>`;
   }).join('');
   rows.querySelectorAll('.recog-side').forEach(b => {
