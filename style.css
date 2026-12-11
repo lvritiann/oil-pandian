@@ -127,7 +127,46 @@ body{
   font-variant-numeric:tabular-nums;margin-top:8px;letter-spacing:.01em}
 .kpi .v.neg{color:var(--bad)}
 
-/* ---------- 下钻树 ---------- */
+/* ---------- 油罐卡片墙（傻瓜式数据呈现） ---------- */
+.card-wall{display:flex;flex-direction:column;gap:24px}
+.zone-block{background:var(--bg-2);border:1px solid var(--line);border-radius:13px;padding:20px}
+.zone-title{display:flex;align-items:baseline;justify-content:space-between;gap:14px;
+  padding-bottom:14px;margin-bottom:18px;border-bottom:2px solid var(--amber-dim);flex-wrap:wrap}
+.zone-title>span:first-child{font-family:var(--din);font-size:20px;font-weight:700;color:var(--amber)}
+.zone-sum{font-family:var(--mono);font-size:13px;color:var(--muted)}
+.tank-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:15px}
+.tank-card{background:var(--panel);border:1px solid var(--line);border-radius:11px;overflow:hidden;
+  transition:transform .22s var(--spring),box-shadow .22s var(--spring),border-color .18s var(--spring)}
+.tank-card:hover{transform:translateY(-3px);box-shadow:0 10px 26px rgba(0,0,0,.35);border-color:var(--amber-dim)}
+.tc-head{width:100%;display:flex;align-items:center;gap:10px;padding:13px 15px;border:none;border-bottom:1px solid var(--line-soft);
+  background:var(--panel-2);cursor:pointer;text-align:left;border-radius:0}
+.tc-head:hover{background:var(--row-hi)}
+.tc-oil{font-family:var(--din);font-size:12px;font-weight:700;color:#171106;background:var(--amber);
+  padding:3px 9px;border-radius:5px;flex:none}
+.tank-card.oil-92 .tc-oil{background:#4CA8E8;color:#0A1A26}
+.tank-card.oil-95 .tc-oil{background:#3ECF8E;color:#0A1F16}
+.tc-name{font-family:var(--din);font-size:16px;font-weight:700;color:var(--text);flex:1}
+.tc-caret{color:var(--muted);font-size:15px;transition:transform .26s var(--spring)}
+.tc-caret.open{transform:rotate(90deg);color:var(--amber)}
+.tc-body{padding:15px}
+.tc-k{display:flex;align-items:baseline;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+.tc-k span{font-size:12.5px;color:var(--muted);width:100%}
+.tc-k b{font-family:var(--din);font-size:27px;font-weight:700;color:var(--amber);font-variant-numeric:tabular-nums}
+.tc-k i{font-style:normal;font-size:12px;color:var(--muted)}
+.tc-row{display:flex;justify-content:space-between;align-items:center;padding:6px 0;
+  border-top:1px dashed var(--line-soft);font-size:13px}
+.tc-row span{color:var(--muted)}
+.tc-row b{font-family:var(--mono);font-size:14px;color:var(--text-mid);font-variant-numeric:tabular-nums}
+.tc-guns{background:var(--bg);border-top:1px solid var(--line);padding:10px 15px;
+  animation:rowin .28s var(--spring) both}
+.gun-item{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line-soft);font-size:12.5px;flex-wrap:wrap}
+.gun-item:last-child{border-bottom:none}
+.gun-no{font-family:var(--din);font-weight:700;color:var(--text);min-width:52px}
+.gun-j{color:var(--text-mid);flex:1}
+.gun-j b{font-family:var(--mono);color:var(--amber);font-size:13px}
+.gun-pm{font-family:var(--mono);font-size:11px;color:var(--muted)}
+
+/* ---------- 下钻树（旧版保留兼容，暂不使用） ---------- */
 .tree-wrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--bg-2)}
 table.tree{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
 table.tree th,table.tree td{border-bottom:1px solid var(--line-soft);padding:13px 16px;text-align:right;white-space:nowrap}
