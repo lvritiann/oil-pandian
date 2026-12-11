@@ -65,6 +65,7 @@ function showSteps() {
 function showDataNote(m) {
   // 期初数据的抓数时点（只读快照，不是盘点时刻）；盘点时刻在导入流水后才确定
   const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
+  const topAcct = $('topAcctMonth'); if (topAcct) topAcctMonth.textContent = acct || '—';
   const day = m.snapshot_day != null ? m.snapshot_day : (STATIC && STATIC.snapshot_day);
   const base = (acct && day != null) ? `${acct} 会计月 · ${day} 日` : '';
   const gen = STATIC && STATIC.generated_at ? `　期初数据抓取于 ${STATIC.generated_at}` : '';
