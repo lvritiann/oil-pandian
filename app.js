@@ -603,7 +603,13 @@ function genSheet() {
         <td class="sub"></td><td class="sub"></td><td class="sub">${fmtP(PUMP_IN?sj:null)}</td>
         <td class="sub">${fmtP(PUMP_IN?sk:null)}</td><td class="sub">${fmtP(sl)}</td><td class="sub">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
     }
-    h += `<tr class="sign"><td colspan="13">　　盘点人：　　　　　站长：　　　　　计量员：　　　　　时间：　　　　　监督人：</td></tr>`;
+    h += `<tr class="sign"><td colspan="13"><div class="sign-row">
+        <span class="sign-item"><label>盘点人</label><i></i></span>
+        <span class="sign-item"><label>站长</label><i></i></span>
+        <span class="sign-item"><label>计量员</label><i></i></span>
+        <span class="sign-item"><label>时间</label><i></i></span>
+        <span class="sign-item"><label>监督人</label><i></i></span>
+      </div></td></tr>`;
     h += `</tbody></table></div>`;
   }
   $('sheetArea').innerHTML = h;
