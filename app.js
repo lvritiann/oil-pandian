@@ -351,7 +351,11 @@ function recogSide(s) {
   return '';
 }
 const RECOG_KEY = 'pandian_recog_url';
-function recogUrl() { return (localStorage.getItem(RECOG_KEY) || '').trim(); }
+// 内置默认识别服务（腾讯云函数 URL，非密钥；key 只在云函数环境变量里）
+const DEFAULT_RECOG_URL = 'https://1320695126-i9dbft9frz.ap-guangzhou.tencentscf.com';
+function recogUrl() {
+  return (localStorage.getItem(RECOG_KEY) || '').trim() || DEFAULT_RECOG_URL;
+}
 function initRecogUrl() {
   const el = $('recogUrl');
   if (el) {
