@@ -262,6 +262,10 @@ table.tree tr.enter{animation:rowin .3s var(--spring) both}
 .recog-side.east{background:#0A4B8C;border-color:#3D7FC4}
 .recog-side.west{background:#7A4A00;border-color:var(--amber)}
 .recog-side.none{background:var(--panel);color:var(--muted)}
+.recog-field{font-family:var(--sans);font-size:10.5px;color:var(--ok);background:rgba(62,207,142,.1);
+  border:1px solid rgba(62,207,142,.3);border-radius:5px;padding:1px 6px;margin-left:7px;white-space:nowrap}
+.recog-reject-tip{margin-top:10px;font-size:11.5px;line-height:1.6;color:#FFB454;
+  background:rgba(255,161,27,.08);border:1px solid rgba(255,161,27,.3);border-radius:8px;padding:9px 11px}
 .recog-row input{width:120px;font-family:var(--mono);font-size:14px;padding:7px 9px;background:var(--input-bg);
   border:1px solid var(--amber-dim);border-radius:7px;color:var(--amber);text-align:right;font-weight:700}
 .recog-row .miss{color:var(--bad);font-size:11.5px}
