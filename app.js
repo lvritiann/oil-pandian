@@ -655,7 +655,8 @@ function genSheet() {
       const sk=r2(sd+se+sf+sg-sj);
       const haveAllL = gts.every(t => LVALUES[`${side}|${t.tank}`]!=null) && PUMP_IN;
       const sl=haveAllL ? r2(gts.reduce((a,t)=>a+LVALUES[`${side}|${t.tank}`],0)) : null;
-      h += `<tr><td class="sub" colspan="2">小计</td><td class="sub"></td>
+      // 油品列由上方 rowspan 覆盖；"小计"跨罐号+枪号两列后，直接接期初库存，不能多插空格列
+      h += `<tr><td class="sub" colspan="2">小计</td>
         <td class="sub">${fmt(sd)}</td><td class="sub">${fmt(se)}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
         <td class="sub"></td><td class="sub"></td><td class="sub">${fmtP(PUMP_IN?sj:null)}</td>
         <td class="sub">${fmtP(PUMP_IN?sk:null)}</td><td class="sub">${fmtP(sl)}</td><td class="sub">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
