@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>成品油抽盘工作台</title>
-<link rel="stylesheet" href="style.css?v=20261211d">
+<link rel="stylesheet" href="style.css?v=20261211e">
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 </head>
@@ -85,7 +85,12 @@
       <div class="upload-card">
         <div class="upload-head">
           <div class="upload-ico photo-ico">📷</div>
-          <div><h3>液位仪照片</h3><p>拖入或点击选择，可一次多张</p></div>
+          <div><h3>液位仪照片</h3><p>先选本站方向，再拖入照片</p></div>
+        </div>
+        <div class="side-picker" id="sidePicker">
+          <span class="sp-label">本批照片属于</span>
+          <button type="button" class="sp-btn active" data-side="东（北）">东站 / 北站</button>
+          <button type="button" class="sp-btn" data-side="西（南）">西站 / 南站</button>
         </div>
         <div class="dropzone" id="photoDrop">
           <div class="dz-big">拖到这里</div>
@@ -156,6 +161,6 @@
   </div>
 </details>
 
-<script src="app.js?v=20261211d"></script>
+<script src="app.js?v=20261211e"></script>
 </body>
 </html>
