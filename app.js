@@ -341,7 +341,15 @@ setupDrop('photoDrop', 'photoFile', handlePhotoFiles, '请拖入液位仪照片�
 /* ---------- AI 识别液位仪读数（腾讯云函数 VLM，key 在云函数环境变量） ---------- */
 let PHOTOS = [];            // {name, data64}
 let RECOG = [];             // [{tank, liters}]
-const tankKey = s => String(s || '').replace(/南站|北站|罐号|罐/g, '').replace(/#/g, '').trim();
+/* 罐号归一化：只取数字。模型常返回 "SOUTH TANK 1" / "北1#罐" 这类写法 */
+const tankNum = s => { const m = String(s || '').match(/\d+/); return m ? m[0] : ''; };
+const tankKey = tankNum;
+function recogSide(s) {
+  const x = String(s || '').toLowerCase();
+  if (/south|west|南|西/.test(x)) return '西（南）';
+  if (/north|east|北|东/.test(x)) return '东（北）';
+  return '';
+}
 const RECOG_KEY = 'pandian_recog_url';
 function recogUrl() { return (localStorage.getItem(RECOG_KEY) || '').trim(); }
 function initRecogUrl() {
@@ -397,11 +405,17 @@ $('btnRecog').addEventListener('click', aiRecog);
 $('btnApplyL').addEventListener('click', () => {
   if (!DATA) { alert('请先导入站点数据'); return; }
   let applied = 0;
-  const byKey = {};
-  RECOG.forEach(t => { byKey[tankKey(t.tank)] = t.liters; });
+  // 同号罐东西区各有一个：优先按识别罐号里的方位词分流，无方位词才按号码填两侧
+  const bySide = { '西（南）': {}, '东（北）': {} }, byNoSide = {};
+  RECOG.forEach(t => {
+    const num = tankNum(t.tank); if (!num) return;
+    const side = recogSide(t.tank);
+    if (side) bySide[side][num] = t.liters; else byNoSide[num] = t.liters;
+  });
   for (const side of Object.keys(DATA.sides)) {
     for (const t of tanksOf(side)) {
-      const v = byKey[tankKey(t.tank)];
+      const num = tankNum(t.tank);
+      const v = bySide[side][num] != null ? bySide[side][num] : byNoSide[num];
       if (v != null) { LVALUES[`${side}|${t.tank}`] = v; applied++; }
     }
   }
