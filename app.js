@@ -11,27 +11,16 @@ let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放�
 const DATA_URL = 'data/pandian_data.json';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
-function initMonths() {
-  const sel = $('acctMonth');
-  sel.innerHTML = '';
-  // 会计月标签=止月。给最近 6 个月 + 当前
-  const now = new Date(2026, 11, 10);
-  for (let i = 0; i < 6; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const v = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    sel.innerHTML += `<option value="${v}">${v} 会计月（${d.getFullYear()}-${String(d.getMonth()).padStart(2,'0')}-26 起）</option>`;
-  }
-}
 async function ping() {
   const dot = $('apiDot'), st = $('apiState');
   // 1) 优先检测可选 API
   if (API) {
-    dot.className = 'api-dot'; st.textContent = '检测 API…';
+    dot.className = 'dot'; st.textContent = '检测 API…';
     try {
       const r = await fetch(API + '/api/stations', {signal: AbortSignal.timeout(4000)});
       const j = await r.json();
       if (j.stations) {
-        dot.className = 'api-dot on'; st.textContent = `实时API · ${j.stations.length} 站`;
+        dot.className = 'dot on'; st.textContent = `实时 API · ${j.stations.length} 站`;
         STATIONS = j.stations.map(s => s.name);
         fillStationSel();
         return 'api';
@@ -39,7 +28,7 @@ async function ping() {
     } catch (e) { /* 落入静态包 */ }
   }
   // 2) GitHub 数据包模式
-  dot.className = 'api-dot'; st.textContent = '读取 GitHub 数据包…';
+  dot.className = 'dot'; st.textContent = '正在读取数据…';
   try {
     const r = await fetch(DATA_URL, {signal: AbortSignal.timeout(8000)});
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -48,11 +37,11 @@ async function ping() {
     if (!names.length) throw new Error('数据包为空');
     STATIONS = names;
     fillStationSel();
-    dot.className = 'api-dot on';
-    st.textContent = `数据包 · ${names.length} 站 · ${STATIC.generated_at || ''} 抓取`;
+    dot.className = 'dot on';
+    st.textContent = `${names.length} 站 · ${STATIC.generated_at || ''} 抓取`;
     return 'static';
   } catch (e) {
-    dot.className = 'api-dot off'; st.textContent = '无数据源（数据包缺失且 API 未配置）';
+    dot.className = 'dot off'; st.textContent = '数据未加载（数据包缺失）';
     return null;
   }
 }
@@ -63,64 +52,76 @@ function fillStationSel() {
 }
 $('apiBase').addEventListener('change', e => { API = e.target.value.replace(/\/$/, '').trim(); ping(); });
 
-/* 从日期算会计日号：26→26 … 31→31，1→1 … 25→25 */
-function acctDay(dateStr) {
-  const d = new Date(dateStr + 'T00:00:00');
-  return d.getDate();
-}
+/* 从日期算会计日号：26→26 … 31→31，1→1 … 25→25（仅可选 API 用） */
+function acctDay(dateStr) { return new Date(dateStr + 'T00:00:00').getDate(); }
 
-/* ---------- 导入数据 ---------- */
+/* ---------- 读取抽盘数据 ---------- */
+function showSteps() {
+  // 读到数据后依次展开 02/03/04 三张大卡片
+  ['cardStep2','cardStep3','cardStep4'].forEach(id => { const el = $(id); if (el) el.style.display = ''; });
+}
+function showDataNote(m) {
+  // 快照信息自动取自数据包，用户无需填日期/时点
+  const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
+  const day = m.snapshot_day != null ? m.snapshot_day : (STATIC && STATIC.snapshot_day);
+  const stamp = m.snapshot || (acct && day != null ? `${acct} 会计月 · ${day} 日 12:00` : '');
+  const gen = STATIC && STATIC.generated_at ? `　抓取于 ${STATIC.generated_at}` : '';
+  const warn = m.data_note ? `<span style="color:#FF6B6B">　⚠ ${esc(m.data_note)}</span>` : '';
+  $('dataNoteText').innerHTML = `会计月 <b style="color:#FFA11B">${esc(acct || '—')}</b>　·　抽盘时点 <b style="color:#FFA11B">${esc(stamp)}</b>${gen}${warn}`;
+}
 async function fetchData() {
   const station = $('station').value;
-  const date = $('pandianDate').value;
-  const time = $('pandianTime').value;
-  const day = acctDay(date);
   const msg = $('fetchMsg');
   if (!station) { msg.className = 'fetch-msg err'; msg.textContent = '请先选择油站'; return; }
+  msg.className = 'fetch-msg'; msg.textContent = '正在读取…';
 
-  // 模式一：实时 API（腾讯云/本机，可选）
+  // 模式一：实时 API（可选；默认日号取数据包快照日）
   if (API) {
-    msg.className = 'fetch-msg'; msg.textContent = `正在通过 API 从金山调取 ${station}（日号 ${day}）…`;
+    const snapDay = (STATIC && STATIC.snapshot_day) || 9;
     try {
       const r = await fetch(API + '/api/fetch', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({station, day, hh: time.split(':')[0], mm: time.split(':')[1]})
+        body: JSON.stringify({station, day: snapDay, hh: 12, mm: 0})
       });
       const j = await r.json();
       if (j.error) throw new Error(j.error);
       if (!j.ok || !j.data) throw new Error(j.detail || '返回数据为空');
       DATA = j.data;
-      DATA.meta.snapshot = `${date} ${time}`;
+      DATA.meta.snapshot = DATA.meta.snapshot || `${snapDay} 日 12:00`;
       DATA.meta.station_name = station;
       msg.className = 'fetch-msg ok';
-      msg.textContent = `✅ 已导入 ${station} · ${DATA.meta.data_note || '数据正常'}（实时）`;
+      msg.textContent = `✅ 已读取 ${station}（实时 API）`;
       afterLoad();
       return;
     } catch (e) {
       msg.className = 'fetch-msg err';
-      msg.textContent = '❌ API 导入失败：' + (e.message || '') + '，回退数据包…';
+      msg.textContent = '⚠ API 读取失败：' + (e.message || '') + '，已回退到数据包';
     }
   }
 
-  // 模式二：GitHub 数据包（主通道）
+  // 模式二：GitHub 数据包（主通道，默认）
   if (!STATIC) { try { const r = await fetch(DATA_URL); STATIC = await r.json(); } catch (e) {} }
   const snap = STATIC && STATIC.stations && STATIC.stations[station];
   if (!snap) {
     msg.className = 'fetch-msg err';
-    msg.textContent = `❌ 数据包中没有「${station}」。等下一次脚本抓取推送，或在上方填 API 地址实时拉取。`;
+    msg.textContent = `❌ 数据包中没有「${station}」，请等下一次抓取推送后重试。`;
     return;
   }
   DATA = JSON.parse(JSON.stringify(snap));
-  DATA.meta.snapshot = DATA.meta.snapshot || `${date} ${time}`;
   DATA.meta.station_name = station;
   msg.className = 'fetch-msg ok';
-  msg.textContent = `✅ 已导入 ${station} · ${DATA.meta.data_note || '数据正常'}（数据包 ${STATIC.generated_at || ''}）`;
+  msg.textContent = `✅ 已读取 ${station} · ${DATA.meta.data_note || '数据正常'}`;
   afterLoad();
 }
 function afterLoad() {
   EXPANDED.clear();
+  LVALUES = {};
+  showSteps();
+  showDataNote(DATA.meta || {});
   renderDash();
+  window.__sheetScroll = false; genSheet(); window.__sheetScroll = true;
   loadUploads();
+  $('cardStep2').scrollIntoView({behavior:'smooth', block:'start'});
 }
 $('btnFetch').addEventListener('click', fetchData);
 
@@ -147,21 +148,15 @@ function sumAll() {
 
 /* ---------- 仪表盘 ---------- */
 function renderDash() {
-  $('empty').style.display = 'none';
-  $('dash').style.display = 'block';
-  $('sheetArea').style.display = 'none';
   const m = DATA.meta, s = sumAll();
   const st = DATA.meta.station_name || m.station || '—';
-  $('dashTitle').textContent = `${st} · 抽盘数据总览`;
-  $('dashSub').innerHTML = `抽盘时点 ${esc(m.snapshot || '')}　·　${m.data_note ? '<span style="color:#B3261E">⚠'+esc(m.data_note)+'</span>' : '数据正常'}　·　点击 <b>▸</b> 下钻到油品 / 罐 / 枪`;
+  $('dashTitle').textContent = `${st} · 数据总览`;
+  $('dashSub').innerHTML = `会计月至今累计　·　${s.tanks} 个罐 / ${s.guns} 支枪　·　点击 <b style="color:#FFA11B">▸</b> 逐级下钻到油品、罐、枪`;
   $('kpis').innerHTML = `
-    <div class="kpi"><div class="k">油罐数</div><div class="v">${s.tanks}</div></div>
-    <div class="kpi"><div class="k">枪数</div><div class="v">${s.guns}</div></div>
-    <div class="kpi"><div class="k">期初库存 L</div><div class="v">${fmt(s.D)}</div></div>
-    <div class="kpi"><div class="k">本月进货 L</div><div class="v">${fmt(s.E)}</div></div>
-    <div class="kpi"><div class="k">回罐 L</div><div class="v">${fmt(s.G)}</div></div>
-    <div class="kpi"><div class="k">枪出数 L</div><div class="v">${fmt(s.J)}</div></div>
-    <div class="kpi"><div class="k">账面结存 L</div><div class="v">${fmt(s.K)}</div></div>`;
+    <div class="kpi"><div class="k">期初库存 (L)</div><div class="v">${fmt(s.D)}</div></div>
+    <div class="kpi"><div class="k">本月进货 (L)</div><div class="v">${fmt(s.E)}</div></div>
+    <div class="kpi"><div class="k">枪出数 (L)</div><div class="v">${fmt(s.J)}</div></div>
+    <div class="kpi"><div class="k">账面结存 (L)</div><div class="v">${fmt(s.K)}</div></div>`;
   renderTree();
 }
 
@@ -493,7 +488,7 @@ function genSheet() {
     h += `</tbody></table></div>`;
   }
   $('sheetArea').innerHTML = h;
-  $('sheetArea').scrollIntoView({behavior: 'smooth'});
+  if (window.__sheetScroll !== false) $('sheetArea').scrollIntoView({behavior: 'smooth'});
 }
 function cssId(s) { return s.replace(/[^A-Za-z0-9]/g, '_'); }
 function onL(el) {
@@ -504,7 +499,6 @@ function onL(el) {
 }
 
 /* ---------- 启动 ---------- */
-initMonths();
 initRecogUrl();
 API = $('apiBase').value.trim();
 ping();
