@@ -243,18 +243,122 @@ async function uploadFile(file, kind) {
   });
   return r.json();
 }
-/* 流水处理 */
-async function handleFlowFiles(files) {
-  const list = $('flowList');
-  const ok = [...files].filter(f => /\.(xlsx|xls|csv)$/i.test(f.name));
-  if (!ok.length) { alert('请选择 Excel / CSV 流水文件（.xlsx .xls .csv）'); return; }
-  for (const f of ok) {
-    try {
-      const j = await uploadFile(f, 'flow');
-      if (j.local) list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <span style="color:#C77E12">本地暂存（未配归档地址）</span></div>`;
-      else list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <a href="${j.url}" target="_blank">打开</a></div>`;
-    } catch (er) { list.innerHTML += `<div class="file-item">❌ ${esc(f.name)} 上传失败</div>`; }
+/* ---------- 流水处理：按上传时刻取每枪最后一笔泵码 ---------- */
+// 流水列：A订单时间(0) F枪号(5) H泵码(7) U结算账户/站名(20)
+let FLOW_PUMPS = {};   // "区|枪号" -> 泵码（来自流水末笔）
+let FLOW_TIME = '';    // 盘点时刻（文件末笔时间，即上传时刻）
+// 站名 -> 页面站名的模糊匹配 + 东西/南北区判定
+function matchFlowStation(account, curStation) {
+  if (!account) return null;
+  const a = account.replace(/\s/g,'');
+  // 页面站名可能是 "南沙" "天汉水城"，流水里是 "南沙停车区加油站(北站)" "天汉水城西加油站"
+  if (!a.includes(curStation)) return null;
+  // 分区：优先看括号里的 东/西/南/北，其次直接看站名里的方位字
+  let side = null;
+  if (/北站|\)北|\(北|加油站北/.test(a) || /北站/.test(a)) side = '东（北）';
+  else if (/南站|\)南|\(南|加油站南/.test(a)) side = '西（南）';
+  else if (/东站|东服务区|加油站东|\(东\)/.test(a)) side = '东（北）';
+  else if (/西站|西服务区|加油站西|\(西\)/.test(a)) side = '西（南）';
+  return side;
+}
+function parseFlowWorkbook(wb, curStation) {
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:''});
+  const pumps = {};   // "区|N号枪" -> {v, t}
+  let lastTime = '';
+  // 找表头行（含"枪号""泵码"）
+  let head = 1;
+  for (let i=0;i<Math.min(rows.length,6);i++){
+    const r=rows[i]||[];
+    if (r.some(x=>String(x).trim()==='枪号') && r.some(x=>String(x).trim()==='泵码')) { head=i; break; }
   }
+  const hdr=(rows[head]||[]).map(x=>String(x).trim());
+  const cTime=hdr.indexOf('订单时间'), cGun=hdr.indexOf('枪号'),
+        cPump=hdr.indexOf('泵码'), cAcct=hdr.findIndex(x=>x.includes('结算账户')||x.includes('站'));
+  if (cGun<0||cPump<0) throw new Error('流水缺少「枪号」或「泵码」列');
+  for (let i=head+1;i<rows.length;i++){
+    const r=rows[i]; if(!r||r.length<=cPump) continue;
+    const acct=String(r[cAcct]||''), side=matchFlowStation(acct,curStation);
+    if(!side) continue;
+    const gun=String(r[cGun]||'').trim().replace(/\s/g,'');
+    const pump=parseFloat(String(r[cPump]||'').replace(/,/g,''));
+    if(!gun||!isFinite(pump)) continue;
+    const t=cTime>=0?String(r[cTime]||'').trim():'';
+    if(t && t>lastTime && /^\d{4}-\d\d-\d\d/.test(t)) lastTime=t;
+    const key=side+'|'+gun;
+    // 累计泵码：取最大值即最后一笔（也兼容时间比较）
+    if(!pumps[key] || pump>pumps[key].v || (t && t>pumps[key].t)) pumps[key]={v:pump,t};
+  }
+  return {pumps, lastTime};
+}
+async function handleFlowFiles(files) {
+  if (!DATA) { alert('请先读取抽盘数据（步骤 01）'); return; }
+  const list = $('flowList'), box = $('flowResult');
+  const ok = [...files].filter(f => /\.(xlsx|xls|csv|json)$/i.test(f.name));
+  if (!ok.length) { alert('请选择消费记录流水或预处理 JSON（.xlsx .xls .csv .json）'); return; }
+  const station = DATA.meta.station_name || DATA.meta.station || '';
+  const f = ok[0];
+  list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <span style="color:#FFA11B">解析中…</span></div>`;
+  try {
+    // 分支一：预处理小软件导出的 JSON（大文件走这条）
+    if (/\.json$/i.test(f.name)) {
+      const j = JSON.parse(await f.text());
+      if (j.kind !== 'pandian_pump' || !j.pumps) throw new Error('不是有效的泵码预处理 JSON');
+      FLOW_PUMPS = {};
+      Object.keys(j.pumps).forEach(sd => {
+        Object.keys(j.pumps[sd]).forEach(gun => { FLOW_PUMPS[sd+'|'+gun] = j.pumps[sd][gun]; });
+      });
+      FLOW_TIME = j.cut_time || '预处理时刻';
+      applyPumpsToData(station);
+      return;
+    }
+    // 分支二：浏览器直接解析流水（12MB 内）
+    if (f.size > 12 * 1024 * 1024) {
+      list.innerHTML = `<div class="file-item">❌ ${esc(f.name)} 超过 12MB，浏览器会卡死。请先用「流水预处理.bat」小软件处理成 JSON 再拖入。</div>`;
+      return;
+    }
+    const buf = await f.arrayBuffer();
+    const wb = XLSX.read(buf, {type:'array', cellDates:false, dense:true});
+    const {pumps, lastTime} = parseFlowWorkbook(wb, station);
+    if (!Object.keys(pumps).length) throw new Error('流水中未找到本站（'+station+'）的枪号记录，请确认流水对应本站');
+    FLOW_PUMPS = {}; Object.keys(pumps).forEach(k => FLOW_PUMPS[k]=pumps[k].v);
+    FLOW_TIME = lastTime || '上传时刻';
+    applyPumpsToData(station);
+  } catch (er) {
+    list.innerHTML = `<div class="file-item">❌ ${esc(f.name)} 解析失败：${esc(er.message||er)}</div>`;
+  }
+}
+function applyPumpsToData(station) {
+  const list = $('flowList'), box = $('flowResult');
+  // 覆盖每支枪的期末泵码 I；无交易的枪 = 期初（枪出0）
+    let updated=0, noFlow=0, total=0, mismatched=0;
+    for (const side of Object.keys(DATA.sides)) {
+      for (const t of tanksOf(side)) {
+        for (const g of (t.guns||[])) {
+          total++;
+          const key = side+'|'+(String(g.gun_no).trim()+'号枪');
+          const v = FLOW_PUMPS[key];
+          // 周期校验：末笔泵码若小于期初泵码，说明流水与当前会计月不匹配（如拿11月流水配12月数据）
+          if (v != null && v + 0.01 < (g.H || 0)) {
+            mismatched++;
+            g.__mismatch = true;
+            continue;  // 不覆盖，保留原值
+          }
+          if (v != null) { g.I = v; g.__fromFlow = true; updated++; }
+          else { g.I = g.H; g.__fromFlow = false; noFlow++; }  // 无交易=期初，枪出0
+        }
+      }
+    }
+    box.style.display='block';
+    box.innerHTML = `<div class="fr-head">✅ 已按流水取泵码 · 盘点时刻 <b>${esc(FLOW_TIME)}</b></div>
+      <div class="fr-row"><span>流水覆盖的枪</span><b>${updated}</b></div>
+      <div class="fr-row"><span>无交易（枪出按 0）</span><b>${noFlow}</b></div>
+      <div class="fr-row"><span>本站枪总数</span><b>${total}</b></div>
+      ${mismatched ? `<div class="fr-row" style="color:#FF6B6B"><span>⚠ 周期不符（已跳过）</span><b>${mismatched}</b></div>` : ''}
+      <div class="fr-note">${mismatched ? '⚠ 有枪的流水泵码小于期初泵码——流水月份与当前会计月不符，这些枪已保留原值。请导入与当前会计月对应的流水。' : '期末泵码已更新，枪出 / 账面结存 / 盈亏已重算；下方抽盘表同步刷新。'}</div>`;
+    list.innerHTML = `<div class="file-item">📄 ${esc(FLOW_TIME==='上传时刻'?'流水':'预处理 JSON')} <span style="color:#3ECF8E">✓ 已取泵码</span></div>`;
+    // 重算仪表盘/卡片/抽盘表（保留液位仪已填的 L）
+  renderDash(); renderTree(); genSheet();
 }
 /* 照片处理 */
 async function handlePhotoFiles(files) {
