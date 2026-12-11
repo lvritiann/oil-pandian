@@ -127,6 +127,11 @@ function afterLoad() {
   PUMP_IN = false;
   FLOW_PUMPS = {}; FLOW_TIME = '';
   PHOTOS = []; RECOG = [];
+  PHOTO_SIDE = '东（北）';
+  const sp = $('sidePicker');
+  if (sp) {
+    sp.querySelectorAll('.sp-btn').forEach(b => b.classList.toggle('active', b.dataset.side === PHOTO_SIDE));
+  }
   // 抹掉数据包自带的期末泵码快照——读取阶段期末一律为空，只能由导入流水产生
   for (const side of Object.keys(DATA.sides)) {
     for (const t of tanksOf(side)) { for (const g of (t.guns || [])) { g.I = null; } }
@@ -387,23 +392,54 @@ function applyPumpsToData(station) {
   renderDash(); renderTree(); genSheet();
 }
 /* 照片处理 */
+let PHOTO_SIDE = '东（北）';   // 本批照片方向（上传时打标签，替代靠罐号文字猜方位）
+function initSidePicker() {
+  const box = $('sidePicker'); if (!box) return;
+  box.querySelectorAll('.sp-btn').forEach(b => {
+    b.addEventListener('click', () => {
+      PHOTO_SIDE = b.dataset.side;
+      box.querySelectorAll('.sp-btn').forEach(x => x.classList.toggle('active', x === b));
+    });
+  });
+}
 async function handlePhotoFiles(files) {
   const grid = $('photoGrid');
   const ok = [...files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|bmp|heic)$/i.test(f.name));
   if (!ok.length) { alert('请选择图片文件（jpg / png / webp）'); return; }
   for (const f of ok) {
     try {
-      const j = await uploadFile(f, 'photo');
-      const url = j.local ? j.url : j.url;
-      const data64 = await new Promise((res, rej) => {
+      await uploadFile(f, 'photo');   // 云端留档（未配置则仅本地）
+      const dataUrl = await new Promise((res, rej) => {
         const fr = new FileReader();
-        fr.onload = () => res(fr.result.split(',')[1]); fr.onerror = rej;
+        fr.onload = () => res(fr.result); fr.onerror = rej;
         fr.readAsDataURL(f);
       });
-      PHOTOS.push({name: f.name, data64});
-      grid.innerHTML += `<a href="${url}" target="_blank"><img src="${url}" title="${esc(f.name)}"></a>`;
+      PHOTOS.push({name: f.name, dataUrl, side: PHOTO_SIDE});
+      renderPhotoGrid(grid);
     } catch (er) {}
   }
+}
+function renderPhotoGrid(grid) {
+  grid = grid || $('photoGrid'); if (!grid) return;
+  grid.innerHTML = PHOTOS.map((p, i) => {
+    const short = p.side === '东（北）' ? '东/北' : '西/南';
+    const cls = p.side === '东（北）' ? 'east' : 'west';
+    return `<div class="photo-cell">
+      <img src="${p.dataUrl}" title="${esc(p.name)}">
+      <button type="button" class="photo-side ${cls}" data-i="${i}" title="点击切换方向">${short}</button>
+      <button type="button" class="photo-del" data-i="${i}" title="移除">×</button>
+    </div>`;
+  }).join('');
+  grid.querySelectorAll('.photo-side').forEach(b => {
+    b.onclick = () => {
+      const i = Number(b.dataset.i);
+      PHOTOS[i].side = PHOTOS[i].side === '东（北）' ? '西（南）' : '东（北）';
+      renderPhotoGrid(grid);
+    };
+  });
+  grid.querySelectorAll('.photo-del').forEach(b => {
+    b.onclick = () => { PHOTOS.splice(Number(b.dataset.i), 1); renderPhotoGrid(grid); };
+  });
 }
 $('flowFile').addEventListener('change', e => { handleFlowFiles(e.target.files); e.target.value = ''; });
 $('photoFile').addEventListener('change', e => { handlePhotoFiles(e.target.files); e.target.value = ''; });
@@ -449,7 +485,7 @@ setupDrop('photoDrop', 'photoFile', handlePhotoFiles, '请拖入液位仪照片�
 }));
 
 /* ---------- AI 识别液位仪读数（腾讯云函数 VLM，key 在云函数环境变量） ---------- */
-let PHOTOS = [];            // {name, data64}
+let PHOTOS = [];            // {name, dataUrl(完整data URL), side}
 let RECOG = [];             // [{tank, liters}]
 /* 罐号归一化：只取数字。模型常返回 "SOUTH TANK 1" / "北1#罐" 这类写法 */
 const tankNum = s => { const m = String(s || '').match(/\d+/); return m ? m[0] : ''; };
@@ -492,11 +528,12 @@ async function aiRecog() {
     for (const p of PHOTOS) {
       const r = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({photo64: p.data64})
+        body: JSON.stringify({photo64: p.dataUrl})
       });
       const j = await r.json();
       if (j.error) throw new Error(j.error);
-      (j.tanks || []).forEach(t => RECOG.push(t));
+      // 每张照片的方向标签随识别结果一起带走，填入时按此精确分流
+      (j.tanks || []).forEach(t => RECOG.push({...t, side: p.side || ''}));
     }
     renderRecog();
   } catch (e) {
@@ -510,21 +547,37 @@ function renderRecog() {
   const cur = DATA ? new Set([...tanksOfSideAll()].map(t => tankKey(t.tank))) : null;
   rows.innerHTML = RECOG.map((t, i) => {
     const hit = !cur || cur.has(tankKey(t.tank));
-    return `<div class="recog-row"><span class="rt">${esc(t.tank)}${hit ? '' : ' <span class="miss">未匹配本站罐号，请核对</span>'}</span>
+    const sd = t.side || '';
+    const sdLabel = sd === '东（北）' ? '东/北' : sd === '西（南）' ? '西/南' : '未标';
+    const sdCls = sd === '东（北）' ? 'east' : sd === '西（南）' ? 'west' : 'none';
+    return `<div class="recog-row">
+      <button type="button" class="recog-side ${sdCls}" data-i="${i}" title="点击切换该罐方向">${sdLabel}</button>
+      <span class="rt">${esc(t.tank)}${hit ? '' : ' <span class="miss">未匹配本站罐号，请核对</span>'}</span>
       <input value="${t.liters}" data-i="${i}" oninput="RECOG[${i}].liters=parseFloat(this.value)||0"></div>`;
   }).join('');
+  rows.querySelectorAll('.recog-side').forEach(b => {
+    b.onclick = () => {
+      const t = RECOG[Number(b.dataset.i)];
+      t.side = t.side === '东（北）' ? '西（南）' : '东（北）';
+      renderRecog();
+    };
+  });
 }
 function* tanksOfSideAll() { if (DATA) for (const s of Object.keys(DATA.sides)) yield* tanksOf(s); }
 $('btnRecog').addEventListener('click', aiRecog);
 $('btnApplyL').addEventListener('click', () => {
   if (!DATA) { alert('请先导入站点数据'); return; }
   let applied = 0;
-  // 同号罐东西区各有一个：优先按识别罐号里的方位词分流，无方位词才按号码填两侧
+  // 分流优先级：①照片/结果标记的方向（最可靠）→ ②识别罐号里的方位词 → ③无方向才填两侧
   const bySide = { '西（南）': {}, '东（北）': {} }, byNoSide = {};
+  let tagged = 0, guessed = 0;
   RECOG.forEach(t => {
     const num = tankNum(t.tank); if (!num) return;
-    const side = recogSide(t.tank);
-    if (side) bySide[side][num] = t.liters; else byNoSide[num] = t.liters;
+    const side = t.side || recogSide(t.tank);
+    if (side) {
+      bySide[side][num] = t.liters;
+      if (t.side) tagged++; else guessed++;
+    } else byNoSide[num] = t.liters;
   });
   for (const side of Object.keys(DATA.sides)) {
     for (const t of tanksOf(side)) {
@@ -537,8 +590,12 @@ $('btnApplyL').addEventListener('click', () => {
   $('recogResult').style.display = 'none';
   if ($('sheetArea').style.display !== 'none') genSheet(); else genSheet();
   const ok = $('fetchMsg');
-  ok.className = 'fetch-msg ok';
-  ok.textContent = `✅ 已按识别结果填入 ${applied} 个罐的 L，M 盈亏已重算——请抽查复核。`;
+  const anyNoSide = Object.keys(byNoSide).length > 0;
+  ok.className = 'fetch-msg ' + (guessed || anyNoSide ? 'err' : 'ok');
+  ok.textContent = `✅ 已填入 ${applied} 个罐的期末库存：按照片方向精确定位 ${tagged} 个`
+    + (guessed ? `，靠罐号文字推断 ${guessed} 个（请核对方向）` : '')
+    + (anyNoSide ? `；另有 ${Object.keys(byNoSide).length} 个罐号无方向，已填两侧，请人工核对` : '')
+    + `。M 盈亏已重算。`;
 });
 async function loadUploads() {
   // 预留：读取已上传清单（流水/照片）用于本次抽盘关联
@@ -634,5 +691,6 @@ function onL(el) {
 
 /* ---------- 启动 ---------- */
 initRecogUrl();
+initSidePicker();
 API = $('apiBase').value.trim();
 ping();
