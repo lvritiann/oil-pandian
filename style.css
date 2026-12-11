@@ -126,6 +126,7 @@ body{
 .kpi .v{font-family:var(--din);font-size:28px;font-weight:700;color:var(--text);
   font-variant-numeric:tabular-nums;margin-top:8px;letter-spacing:.01em}
 .kpi .v.neg{color:var(--bad)}
+.kpi .v.pending,.tc-k b.pending{color:var(--muted);opacity:.55;font-weight:500}
 
 /* ---------- 油罐卡片墙（傻瓜式数据呈现） ---------- */
 .card-wall{display:flex;flex-direction:column;gap:24px}
