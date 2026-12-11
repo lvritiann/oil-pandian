@@ -161,64 +161,55 @@ function renderDash() {
 }
 
 function renderTree() {
+  // 卡片墙：每个区一组，区内每个罐一张卡片，账面结存大字，点卡片展开枪明细
   const sides = Object.keys(DATA.sides);
-  let h = `<thead><tr><th>层级 / 位置</th><th>期初D</th><th>进货E</th><th>回罐G</th><th>枪出J</th><th>账面K</th><th>枪数</th></tr></thead><tbody>`;
-  let enterSeq = 0;                       // 子行错峰淡入延迟序号
-  const enterCls = (parentKey) => {
-    if (JUST_OPENED && parentKey === JUST_OPENED) {
-      const d = Math.min(enterSeq++, 9) * 18;
-      return ` enter" style="animation-delay:${d}ms`;
-    }
-    return '';
-  };
-  sides.forEach((side, si) => {
+  let h = '';
+  sides.forEach(side => {
     const tanks = tanksOf(side);
-    const sd = tanks.reduce((a,t)=>a+(t.D||0),0), se = tanks.reduce((a,t)=>a+(t.E||0),0);
-    const sg = tanks.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+(g.G||0),0),0);
-    const sj = tanks.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+gunJ(g),0),0);
-    const sk = tanks.reduce((a,t)=>a+tankK(t),0);
+    const zi = side.includes('西') || side.includes('南') ? '西（南）区' : '东（北）区';
+    const sk = r2(tanks.reduce((a,t)=>a+tankK(t),0));
     const ng = tanks.reduce((a,t)=>a+(t.guns||[]).length,0);
-    const sk1 = `side:${side}`;
-    h += `<tr class="lv1"><td><span class="tog ${EXPANDED.has(sk1)?'open':''}" data-k="${sk1}">▸</span> ${esc(side)}区</td>
-      <td>${fmt(sd)}</td><td>${fmt(se)}</td><td>${fmt(sg)}</td><td>${fmt(sj)}</td><td>${fmt(sk)}</td><td>${ng}</td></tr>`;
-    if (!EXPANDED.has(sk1)) return;
-
-    // 按油品分组
-    const groups = {};
-    tanks.forEach(t => (groups[t.oil] = groups[t.oil] || []).push(t));
+    h += `<div class="zone-block"><div class="zone-title"><span>${esc(zi)}</span><span class="zone-sum">${tanks.length} 罐 · ${ng} 枪 · 账面 ${fmt(sk)} L</span></div>`;
+    h += '<div class="tank-cards">';
+    // 按油品顺序，每个罐一张卡
+    const groups = {}; tanks.forEach(t => (groups[t.oil] = groups[t.oil] || []).push(t));
     OIL_ORDER.filter(o => groups[o]).forEach(oil => {
-      const gts = groups[oil];
-      const od = gts.reduce((a,t)=>a+(t.D||0),0), oe = gts.reduce((a,t)=>a+(t.E||0),0);
-      const og = gts.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+(g.G||0),0),0);
-      const oj = gts.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+gunJ(g),0),0);
-      const ok = gts.reduce((a,t)=>a+tankK(t),0);
-      const ong = gts.reduce((a,t)=>a+(t.guns||[]).length,0);
-      const sk2 = `${sk1}|oil:${oil}`;
-      h += `<tr class="lv2${enterCls(sk1)}"><td style="padding-left:26px"><span class="tog ${EXPANDED.has(sk2)?'open':''}" data-k="${sk2}">▸</span> ${esc(oil)}</td>
-        <td>${fmt(od)}</td><td>${fmt(oe)}</td><td>${fmt(og)}</td><td>${fmt(oj)}</td><td>${fmt(ok)}</td><td>${ong}</td></tr>`;
-      if (!EXPANDED.has(sk2)) return;
-
-      gts.forEach(t => {
-        const tg = (t.guns||[]).reduce((x,g)=>x+(g.G||0),0);
-        const tj = (t.guns||[]).reduce((x,g)=>x+gunJ(g),0);
-        const sk3 = `${sk2}|tank:${t.tank}`;
-        h += `<tr class="lv3${enterCls(sk2)}"><td style="padding-left:48px"><span class="tog ${EXPANDED.has(sk3)?'open':''}" data-k="${sk3}">▸</span> ${esc(t.tank)}</td>
-          <td>${fmt(t.D)}</td><td>${fmt(t.E)}</td><td>${fmt(tg)}</td><td>${fmt(tj)}</td><td>${fmt(tankK(t))}</td><td>${(t.guns||[]).length}</td></tr>`;
-        if (!EXPANDED.has(sk3)) return;
-        (t.guns||[]).forEach(g => {
-          h += `<tr class="lv3${enterCls(sk3)}"><td style="padding-left:74px;color:#5A6B80">${esc(g.gun_no)}# 枪</td>
-            <td>—</td><td>—</td><td>${fmt(g.G)}</td><td>${fmt(gunJ(g))}</td>
-            <td style="font-size:10px;color:#5A6B80">期初 ${fmt(g.H)} → 期末 ${fmt(g.I)}</td><td>1</td></tr>`;
-        });
+      groups[oil].forEach(t => {
+        const K = tankK(t);
+        const tj = r2((t.guns||[]).reduce((a,g)=>a+gunJ(g),0));
+        const key = `${side}|${t.tank}`;
+        const open = EXPANDED.has(key);
+        const oilCls = (oil || '').replace('#','');
+        h += `<div class="tank-card oil-${oilCls}">
+          <button class="tc-head" data-k="${key}" aria-expanded="${open}">
+            <span class="tc-oil">${esc(oil)}</span>
+            <span class="tc-name">${esc(t.tank)}</span>
+            <span class="tc-caret ${open?'open':''}">▸</span>
+          </button>
+          <div class="tc-body">
+            <div class="tc-k"><span>账面结存</span><b>${fmt(K)}</b><i>L</i></div>
+            <div class="tc-row"><span>期初</span><b>${fmt(t.D)}</b></div>
+            <div class="tc-row"><span>进货</span><b>${fmt(t.E)}</b></div>
+            <div class="tc-row"><span>枪出</span><b>${fmt(tj)}</b></div>
+          </div>`;
+        if (open) {
+          h += '<div class="tc-guns">';
+          (t.guns||[]).forEach(g => {
+            h += `<div class="gun-item"><span class="gun-no">${esc(g.gun_no)}# 枪</span>
+              <span class="gun-j">走字 <b>${fmt(gunJ(g))}</b> L</span>
+              <span class="gun-pm">${fmt(g.H)} → ${fmt(g.I)}</span></div>`;
+          });
+          h += '</div>';
+        }
+        h += '</div>';
       });
     });
+    h += '</div></div>';
   });
-  JUST_OPENED = null;
-  $('tree').innerHTML = h + '</tbody>';
-  document.querySelectorAll('.tree .tog').forEach(el => {
+  $('cardWall').innerHTML = h;
+  document.querySelectorAll('.tc-head').forEach(el => {
     el.onclick = () => {
       const k = el.dataset.k;
-      JUST_OPENED = EXPANDED.has(k) ? null : k;   // 仅"展开"才播放入场动画
       EXPANDED.has(k) ? EXPANDED.delete(k) : EXPANDED.add(k);
       renderTree();
     };
@@ -226,14 +217,8 @@ function renderTree() {
 }
 function expandAll() {
   EXPANDED.clear();
-  for (const side of Object.keys(DATA.sides)) {
-    const k1 = `side:${side}`; EXPANDED.add(k1);
-    const groups = {}; tanksOf(side).forEach(t => (groups[t.oil] = groups[t.oil] || []).push(t));
-    for (const o of Object.keys(groups)) {
-      const k2 = `${k1}|oil:${o}`; EXPANDED.add(k2);
-      groups[o].forEach(t => EXPANDED.add(`${k2}|tank:${t.tank}`));
-    }
-  }
+  for (const side of Object.keys(DATA.sides))
+    tanksOf(side).forEach(t => EXPANDED.add(`${side}|${t.tank}`));
   renderTree();
 }
 function collapseAll() { EXPANDED.clear(); renderTree(); }
