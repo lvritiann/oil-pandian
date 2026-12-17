@@ -15,15 +15,30 @@ except Exception:
     pass
 
 
-import json, sys, time
+import json, sys, time, datetime
 from pathlib import Path
 
 HERE = Path(__file__).parent
 STATIONS = ["秦岭", "宁陕", "洋县", "汉中", "富平", "韩城", "富县", "南沙",
             "华山", "白河", "旬阳", "略阳", "玉华宫", "照金", "天汉水城"]
 
+
+def acct_of(day):
+    """会计月：日号 26~31 属次月，1~25 属本月。返回 (年, 月)。"""
+    now = datetime.datetime.now()
+    if day >= 26:
+        return (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+    return now.year, now.month
+
+
+def snap_str(day):
+    y, m = acct_of(day)
+    return f"{y:04d}-{m:02d}-{day:02d} 12:00"
+
+
 def main():
-    day = sys.argv[1] if len(sys.argv) > 1 else "9"
+    day = sys.argv[1] if len(sys.argv) > 1 else str(datetime.datetime.now().day)
+    day = int(day)
     stations = {}
     missing = []
     for n in STATIONS:
@@ -32,24 +47,25 @@ def main():
             missing.append(n); continue
         d = json.loads(jp.read_text(encoding="utf-8"))
         m = d.get("meta", {})
-        m["snapshot"] = f"2026-12-{int(m.get('snapshot_day', day)):02d} 12:00"
+        m["snapshot"] = snap_str(int(m.get("snapshot_day", day)))
         m["station_name"] = n
         stations[n] = d
     # 宁陕命名特例
     if "宁陕" in missing and (HERE / "ningshan_pandian.json").exists():
         d = json.loads((HERE / "ningshan_pandian.json").read_text(encoding="utf-8"))
         m = d.get("meta", {})
-        m["snapshot"] = f"2026-12-{int(m.get('snapshot_day', day)):02d} 12:00"
+        m["snapshot"] = snap_str(int(m.get("snapshot_day", day)))
         m["station_name"] = "宁陕"
         stations["宁陕"] = d
         missing.remove("宁陕")
 
     out = HERE.parent / "data" / "pandian_data.json"
     out.parent.mkdir(exist_ok=True)
+    y, mo = acct_of(day)
     payload = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M"),
-        "acct_month": "2026-12",
-        "snapshot_day": int(day),
+        "acct_month": f"{y:04d}-{mo:02d}",
+        "snapshot_day": day,
         "stations": stations,
     }
     out.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
