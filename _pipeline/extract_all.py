@@ -4,6 +4,15 @@
 用法: python extract_all.py [日号]   默认 9（2026-12-09）
 逐站调用 extract_station.py，成功生成 <站名简称>_pandian.json；失败记录到 _batch_errors.txt。
 """
+# Windows runner 控制台默认非 UTF-8，打印中文会崩；强制 utf-8 输出
+import sys as _sys
+try:
+    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
 import json, subprocess, sys
 from pathlib import Path
 
