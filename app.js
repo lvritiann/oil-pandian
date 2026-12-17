@@ -6,6 +6,8 @@ const fmtP = x => (x == null || isNaN(x)) ? '—' : fmt(x);   // 期末待定显
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const OIL_ORDER = ['0#', '92#', '95#'];
 let PUMP_IN = false;   // 是否已导入流水（期末泵码已定）；读取阶段 false，期末数据一律留空
+let AUDIT_TIME = '';   // 全局统一盘点时刻（normTime 格式，精确到秒）；流水与液位仪共用锚点，全站通用
+let RAW_FLOW = null;   // 缓存原始流水 {kind:'xlsx',wb} / {kind:'json',j}，供改时刻后自动重取
 let API = '';                      // 可选实时 API（腾讯云/本机）；空=纯 GitHub 数据包模式
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
@@ -65,16 +67,16 @@ function showSteps() {
 function showDataNote(m) {
   // 期初数据的抓数时点（只读快照，不是盘点时刻）；盘点时刻在导入流水后才确定
   const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
-  const topAcct = $('topAcctMonth'); if (topAcct) topAcctMonth.textContent = acct || '—';
+  const topAcct = $('topAcctMonth'); if (topAcct) topAcct.textContent = acct || '—';
   const day = m.snapshot_day != null ? m.snapshot_day : (STATIC && STATIC.snapshot_day);
   const base = (acct && day != null) ? `${acct} 会计月 · ${day} 日` : '';
   const gen = STATIC && STATIC.generated_at ? `　期初数据抓取于 ${STATIC.generated_at}` : '';
   const warn = m.data_note ? `<span style="color:#FF6B6B">　⚠ ${esc(m.data_note)}</span>` : '';
-  // 盘点时刻：仅当已导入流水且有流水末笔时刻才显示真实值
-  const havePump = PUMP_IN && FLOW_TIME && FLOW_TIME !== '上传时刻' && FLOW_TIME !== '预处理时刻';
-  const moment = havePump
-    ? `　·　盘点时刻 <b style="color:#3ECF8E">${esc(FLOW_TIME)}</b>（取自流水末笔）`
-    : `　·　盘点时刻 <b style="color:#8892A6">待导入流水后确定</b>`;
+  // 盘点时刻：全局统一设定优先；否则取流水末笔。全站通用，设了即显示。
+  const effM = AUDIT_TIME || ((PUMP_IN && FLOW_TIME && FLOW_TIME !== '上传时刻' && FLOW_TIME !== '预处理时刻') ? FLOW_TIME : '');
+  const moment = effM
+    ? `　·　盘点时刻 <b style="color:#3ECF8E">${esc(effM)}</b>（${AUDIT_TIME ? '统一设定' : '取自流水末笔'}）`
+    : `　·　盘点时刻 <b style="color:#8892A6">待设定 / 导入流水后确定</b>`;
   $('dataNoteText').innerHTML = `会计月 <b style="color:#FFA11B">${esc(acct || '—')}</b>　·　期初基准 <b style="color:#FFA11B">${esc(base)}</b>${gen}${moment}${warn}`;
 }
 async function fetchData() {
@@ -125,8 +127,10 @@ function afterLoad() {
   EXPANDED.clear();
   LVALUES = {};
   // 换站 / 重读：清空期末相关状态，回到"只有期初数据"的干净起点
+  // 注意：全局盘点时刻 AUDIT_TIME 不清空——它是本次抽盘作业的统一锚点，全站通用
   PUMP_IN = false;
-  FLOW_PUMPS = {}; FLOW_TIME = '';
+  FLOW_PUMPS = {}; FLOW_TIME = ''; FLOW_SALE_SUMS = {}; FLOW_CUT_TIME = '';
+  RAW_FLOW = null;
   PHOTOS = []; RECOG = [];
   PHOTO_SIDE = '东（北）';
   const sp = $('sidePicker');
@@ -224,7 +228,9 @@ function renderTree() {
         if (open) {
           h += '<div class="tc-guns">';
           (t.guns||[]).forEach(g => {
-            h += `<div class="gun-item"><span class="gun-no">${esc(g.gun_no)}# 枪</span>
+            const wrapTag = g.__wrapN>0 ? `<span class="gun-wrap" title="表盘原值 ${fmt(g.__rawPump)} + 补齐 ${g.__wrapN} 位（×10⁶L）">↺+${g.__wrapN}位</span>` : '';
+            const warnTag = g.__warn ? `<span class="gun-warn" title="枪出与销量合计偏差超阈值，请复核">⚠复核</span>` : '';
+            h += `<div class="gun-item${g.__warn?' gun-warn-row':''}"><span class="gun-no">${esc(g.gun_no)}# 枪${wrapTag}${warnTag}</span>
               <span class="gun-j">走字 <b>${fmtP(gunJ(g))}</b> L</span>
               <span class="gun-pm">期初 ${fmt(g.H)} → 期末 ${fmtP(PUMP_IN?g.I:null)}</span></div>`;
           });
@@ -272,29 +278,52 @@ async function uploadFile(file, kind) {
   });
   return r.json();
 }
-/* ---------- 流水处理：按上传时刻取每枪最后一笔泵码 ---------- */
-// 流水列：A订单时间(0) F枪号(5) H泵码(7) U结算账户/站名(20)
-let FLOW_PUMPS = {};   // "区|枪号" -> 泵码（来自流水末笔）
-let FLOW_TIME = '';    // 盘点时刻（文件末笔时间，即上传时刻）
-// 站名 -> 页面站名的模糊匹配 + 东西/南北区判定
+/* ---------- 流水处理：按盘点时刻取每枪最后一笔有效泵码 ---------- */
+// 流水列：A订单时间(0) F枪号(5) G销量(6) H泵码(7) U结算账户(20) AB商户名称(27)
+let FLOW_PUMPS = {};     // "区|枪号" -> 泵码（盘点时刻前最后一笔有效表盘值）
+let FLOW_TIME = '';      // 盘点时刻（用户手动设定 或 流水末笔时间）
+let FLOW_CUT_TIME = '';  // 界面手动设置的盘点时刻（datetime-local 原值）
+let FLOW_SALE_SUMS = {}; // "区|枪号" -> 当前会计月逐笔销量合计（交叉校验用）
+// 归一化时刻文本：datetime-local 的 "YYYY-MM-DDTHH:MM[:SS]" -> "YYYY-MM-DD HH:MM:SS"
+function normTime(s) {
+  let x = String(s||'').replace('T',' ').trim().replace(/\//g,'-');
+  if (x.length===16) x += ':00';           // YYYY-MM-DD HH:MM -> 补秒
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(x)) x += ':00';
+  return x;
+}
+// 会计月 YYYY-MM 的日期窗口：上月 26 日 ~ 本月 25 日
+function acctWindow(acctMonth) {
+  if (!/^\d{4}-\d{2}$/.test(acctMonth||'')) return null;
+  const [y,m] = acctMonth.split('-').map(Number);
+  let sy=y, sm=m-1; if (sm<1) { sm=12; sy--; }
+  const pad = n => String(n).padStart(2,'0');
+  return [`${sy}-${pad(sm)}-26`, `${y}-${pad(m)}-25`];
+}
+function inAcctWindow(t, win) {
+  if (!win) return true;
+  const d = String(t||'').slice(0,10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(d) && d>=win[0] && d<=win[1];
+}
+// 站名 -> 页面站名的模糊匹配 + 东西/南北区判定（签名不变；U 列为空时由调用方回退商户名称 AB）
 function matchFlowStation(account, curStation) {
   if (!account) return null;
   const a = account.replace(/\s/g,'');
-  // 页面站名可能是 "南沙" "天汉水城"，流水里是 "南沙停车区加油站(北站)" "天汉水城西加油站"
+  // 页面站名可能是 "南沙" "天汉水城"，流水里是 "南沙停车区加油站北站（高速）" "天汉水城西加油站"
   if (!a.includes(curStation)) return null;
-  // 分区：优先看括号里的 东/西/南/北，其次直接看站名里的方位字
   let side = null;
-  if (/北站|\)北|\(北|加油站北/.test(a) || /北站/.test(a)) side = '东（北）';
-  else if (/南站|\)南|\(南|加油站南/.test(a)) side = '西（南）';
-  else if (/东站|东服务区|加油站东|\(东\)/.test(a)) side = '东（北）';
-  else if (/西站|西服务区|加油站西|\(西\)/.test(a)) side = '西（南）';
+  if (/北站|\)北|（北|\(北|加油站北|北服务区/.test(a)) side = '东（北）';
+  else if (/南站|\)南|（南|\(南|加油站南|南服务区/.test(a)) side = '西（南）';
+  else if (/东站|\)东|（东|\(东|加油站东|东服务区/.test(a)) side = '东（北）';
+  else if (/西站|\)西|（西|\(西|加油站西|西服务区/.test(a)) side = '西（南）';
   return side;
 }
-function parseFlowWorkbook(wb, curStation) {
+function parseFlowWorkbook(wb, curStation, cutTime) {
   const ws = wb.Sheets[wb.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:''});
-  const pumps = {};   // "区|N号枪" -> {v, t}
+  const pumps = {};       // "区|N号枪" -> {v, t}
+  const saleSums = {};    // "区|N号枪" -> 窗口内逐笔销量合计
   let lastTime = '';
+  const cut = normTime(cutTime);
   // 找表头行（含"枪号""泵码"）
   let head = 1;
   for (let i=0;i<Math.min(rows.length,6);i++){
@@ -303,41 +332,114 @@ function parseFlowWorkbook(wb, curStation) {
   }
   const hdr=(rows[head]||[]).map(x=>String(x).trim());
   const cTime=hdr.indexOf('订单时间'), cGun=hdr.indexOf('枪号'),
-        cPump=hdr.indexOf('泵码'), cAcct=hdr.findIndex(x=>x.includes('结算账户')||x.includes('站'));
+        cPump=hdr.indexOf('泵码'), cSale=hdr.indexOf('销量'),
+        cAcct=hdr.findIndex(x=>x.includes('结算账户')),
+        cMerch=hdr.findIndex(x=>x.includes('商户名称'));
   if (cGun<0||cPump<0) throw new Error('流水缺少「枪号」或「泵码」列');
+  const win = acctWindow((STATIC && STATIC.acct_month) || (DATA && DATA.meta && DATA.meta.acct_month) || '');
   for (let i=head+1;i<rows.length;i++){
     const r=rows[i]; if(!r||r.length<=cPump) continue;
-    const acct=String(r[cAcct]||''), side=matchFlowStation(acct,curStation);
+    const t=cTime>=0?String(r[cTime]||'').trim():'';
+    if (cut && t && t>cut) continue;                       // 盘点时刻之后的交易不取
+    if (!inAcctWindow(t, win)) continue;                    // 周期校验：只要当前会计月（26~25日）的流水
+    // U 结算账户判分区；为空/无方位时回退到 AB 商户名称
+    let side = cAcct>=0 ? matchFlowStation(String(r[cAcct]||''), curStation) : null;
+    if (!side && cMerch>=0) side = matchFlowStation(String(r[cMerch]||''), curStation);
     if(!side) continue;
+    if(t && t>lastTime && /^\d{4}-\d\d-\d\d/.test(t)) lastTime=t;
     const gun=String(r[cGun]||'').trim().replace(/\s/g,'');
     const pump=parseFloat(String(r[cPump]||'').replace(/,/g,''));
-    if(!gun||!isFinite(pump)) continue;
-    const t=cTime>=0?String(r[cTime]||'').trim():'';
-    if(t && t>lastTime && /^\d{4}-\d\d-\d\d/.test(t)) lastTime=t;
+    if(!gun) continue;
     const key=side+'|'+gun;
-    // 累计泵码：取最大值即最后一笔（也兼容时间比较）
-    if(!pumps[key] || pump>pumps[key].v || (t && t>pumps[key].t)) pumps[key]={v:pump,t};
+    if (cSale>=0) {
+      const sale=parseFloat(String(r[cSale]||'').replace(/,/g,''));
+      if (isFinite(sale)) saleSums[key]=(saleSums[key]||0)+sale;
+    }
+    if(!isFinite(pump) || pump<=0) continue;                // 跳过泵码<=0的脏值
+    // 取盘点时刻前"时间最新"的有效笔；不再取数值最大
+    const prev=pumps[key];
+    if(!prev || (t && t>prev.t) || (!prev.t && t)) pumps[key]={v:pump,t};
   }
-  return {pumps, lastTime};
+  return {pumps, lastTime, saleSums};
 }
+
+/* ---------- 全局统一盘点时刻：设定后流水/液位仪共用；改时刻自动重取 ---------- */
+function setAuditBarUI() {
+  const bar = $('auditBar'), st = $('auditState'), inp = $('auditTime');
+  if (inp && inp.value !== AUDIT_TIME) inp.value = AUDIT_TIME;   // 跨站保留时回填
+  if (!bar || !st) return;
+  if (AUDIT_TIME) {
+    bar.classList.add('set');
+    st.innerHTML = `✅ 统一盘点时刻 <b>${esc(AUDIT_TIME)}</b> · 流水取此刻前末笔泵码，液位仪读数归属此刻${DATA ? '' : '（全站通用）'}`;
+  } else {
+    bar.classList.remove('set');
+    st.textContent = '未设定 · 流水默认取末笔时刻（液位仪读数归属导出时刻）';
+  }
+}
+function onAuditTimeChange() {
+  const inp = $('auditTime');
+  AUDIT_TIME = inp && inp.value ? normTime(inp.value) : '';
+  FLOW_CUT_TIME = AUDIT_TIME;
+  setAuditBarUI();
+  if (DATA) showDataNote(DATA.meta || {});
+  // 已导入流水 → 立刻按新时刻重取；未导入 → 仅更新锚点显示
+  if (PUMP_IN && RAW_FLOW && DATA) recalcByAuditTime();
+  if (PUMP_IN) genSheet();
+}
+function initAuditTime() {
+  const inp = $('auditTime');
+  if (!inp) return;
+  inp.addEventListener('change', onAuditTimeChange);
+  inp.addEventListener('input', () => {           // 输入过程中即时刷新锚点文案，change 再重取
+    AUDIT_TIME = inp.value ? normTime(inp.value) : '';
+    setAuditBarUI();
+  });
+  setAuditBarUI();
+}
+function recalcByAuditTime() {
+  if (!DATA || !RAW_FLOW) return;
+  const station = DATA.meta.station_name || DATA.meta.station || '';
+  if (RAW_FLOW.kind === 'xlsx') {
+    const {pumps, lastTime, saleSums} = parseFlowWorkbook(RAW_FLOW.wb, station, AUDIT_TIME);
+    FLOW_PUMPS = {}; Object.keys(pumps).forEach(k => FLOW_PUMPS[k] = pumps[k].v);
+    FLOW_SALE_SUMS = saleSums || {};
+    FLOW_TIME = AUDIT_TIME || (lastTime || '上传时刻');
+    applyPumpsToData(station);
+  } else if (RAW_FLOW.kind === 'json') {
+    // 预处理 JSON 是"按时刻切好的泵码快照"，无法用新时刻重取（无逐笔时间）
+    FLOW_TIME = AUDIT_TIME || (RAW_FLOW.j.cut_time || '预处理时刻');
+    applyPumpsToData(station);
+    const box = $('flowResult');
+    if (box && AUDIT_TIME) {
+      box.insertAdjacentHTML('beforeend', `<div class="fr-note fr-warn-note">⚠ 本批流水来自预处理 JSON（已按导出时的时刻切片），改盘点时刻不会重取泵码；若需按新时刻 ${esc(AUDIT_TIME)} 取数，请用 流水预处理.bat 重新导出（可填同一时刻）。</div>`);
+    }
+  }
+}
+
 async function handleFlowFiles(files) {
   if (!DATA) { alert('请先读取抽盘数据（步骤 01）'); return; }
   const list = $('flowList'), box = $('flowResult');
   const ok = [...files].filter(f => /\.(xlsx|xls|csv|json)$/i.test(f.name));
   if (!ok.length) { alert('请选择消费记录流水或预处理 JSON（.xlsx .xls .csv .json）'); return; }
   const station = DATA.meta.station_name || DATA.meta.station || '';
+  // 盘点时刻以全局统一锚点为准（流水与液位仪共用）；FLOW_CUT_TIME 保留为兼容别名
+  FLOW_CUT_TIME = AUDIT_TIME;
   const f = ok[0];
   list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <span style="color:#FFA11B">解析中…</span></div>`;
   try {
-    // 分支一：预处理小软件导出的 JSON（大文件走这条）
+    // 分支一：预处理小软件导出的 JSON（大文件走这条；已按盘点时刻取好泵码）
     if (/\.json$/i.test(f.name)) {
       const j = JSON.parse(await f.text());
       if (j.kind !== 'pandian_pump' || !j.pumps) throw new Error('不是有效的泵码预处理 JSON');
-      FLOW_PUMPS = {};
+      RAW_FLOW = {kind:'json', j};   // 缓存，供改盘点时刻后复用
+      FLOW_PUMPS = {}; FLOW_SALE_SUMS = {};
       Object.keys(j.pumps).forEach(sd => {
         Object.keys(j.pumps[sd]).forEach(gun => { FLOW_PUMPS[sd+'|'+gun] = j.pumps[sd][gun]; });
       });
-      FLOW_TIME = j.cut_time || '预处理时刻';
+      if (j.sale_sums) Object.keys(j.sale_sums).forEach(sd => {
+        Object.keys(j.sale_sums[sd]).forEach(gun => { FLOW_SALE_SUMS[sd+'|'+gun] = j.sale_sums[sd][gun]; });
+      });
+      FLOW_TIME = FLOW_CUT_TIME ? normTime(FLOW_CUT_TIME) : (j.cut_time || '预处理时刻');
       applyPumpsToData(station);
       return;
     }
@@ -348,10 +450,12 @@ async function handleFlowFiles(files) {
     }
     const buf = await f.arrayBuffer();
     const wb = XLSX.read(buf, {type:'array', cellDates:false, dense:true});
-    const {pumps, lastTime} = parseFlowWorkbook(wb, station);
-    if (!Object.keys(pumps).length) throw new Error('流水中未找到本站（'+station+'）的枪号记录，请确认流水对应本站');
+    RAW_FLOW = {kind:'xlsx', wb};   // 缓存原始 workbook，供改盘点时刻后重新按新时刻取数
+    const {pumps, lastTime, saleSums} = parseFlowWorkbook(wb, station, FLOW_CUT_TIME);
+    if (!Object.keys(pumps).length) throw new Error('流水中未找到本站（'+station+'）在盘点时刻前的有效枪号记录，请确认时刻/文件');
     FLOW_PUMPS = {}; Object.keys(pumps).forEach(k => FLOW_PUMPS[k]=pumps[k].v);
-    FLOW_TIME = lastTime || '上传时刻';
+    FLOW_SALE_SUMS = saleSums || {};
+    FLOW_TIME = FLOW_CUT_TIME ? normTime(FLOW_CUT_TIME) : (lastTime || '上传时刻');
     applyPumpsToData(station);
   } catch (er) {
     list.innerHTML = `<div class="file-item">❌ ${esc(f.name)} 解析失败：${esc(er.message||er)}</div>`;
@@ -359,34 +463,49 @@ async function handleFlowFiles(files) {
 }
 function applyPumpsToData(station) {
   const list = $('flowList'), box = $('flowResult');
-  // 覆盖每支枪的期末泵码 I；无交易的枪 = 期初（枪出0）
-    let updated=0, noFlow=0, total=0, mismatched=0;
-    for (const side of Object.keys(DATA.sides)) {
-      for (const t of tanksOf(side)) {
-        for (const g of (t.guns||[])) {
-          total++;
-          const key = side+'|'+(String(g.gun_no).trim()+'号枪');
-          const v = FLOW_PUMPS[key];
-          // 周期校验：末笔泵码若小于期初泵码，说明流水与当前会计月不匹配（如拿11月流水配12月数据）
-          if (v != null && v + 0.01 < (g.H || 0)) {
-            mismatched++;
-            g.__mismatch = true;
-            g.I = null;  // 周期不符：保持空，绝不用快照/期初冒充
-            continue;
+  // 期末泵码 I = 盘点时刻前最后一笔表盘泵码；无交易枪 = 期初（枪出 0）。
+  // 倒挂（I<H，累计口径 vs 表盘口径）时在百万位补齐 N 位再相减，不再"周期不符跳过"。
+  const BASE = 1e6;
+  let updated=0, noFlow=0, total=0, wrapped=0, warnCount=0;
+  const wrapList=[], warnList=[];
+  for (const side of Object.keys(DATA.sides)) {
+    for (const t of tanksOf(side)) {
+      for (const g of (t.guns||[])) {
+        total++;
+        g.__mismatch=false; g.__warn=false; g.__wrapN=0; g.__rawPump=null;
+        const key = side+'|'+(String(g.gun_no).trim()+'号枪');
+        const v = FLOW_PUMPS[key];
+        if (v==null || !isFinite(Number(v))) { g.I=g.H; g.__fromFlow=false; noFlow++; continue; }
+        const raw=Number(v), H=Number(g.H)||0;
+        let N=0, I2=raw;
+        if (raw < H) { N=Math.round((H-raw)/BASE); I2=raw+N*BASE; }
+        g.I=r2(I2); g.__rawPump=raw; g.__wrapN=N; g.__fromFlow=true; updated++;
+        if (N>0) { wrapped++; wrapList.push(`${esc(g.gun_no)}#(表盘${fmt(raw)}+${N}位)`); }
+        // 交叉校验：J 与逐笔销量合计 sale_sum 比对，超阈值仅标黄提示，不拦截、不改数字
+        const sale=FLOW_SALE_SUMS[key];
+        if (sale!=null && isFinite(Number(sale))) {
+          const J=r2(g.I-H), diff=Math.abs(J-Number(sale));
+          const pct=Number(sale) ? diff/Math.abs(Number(sale)) : (diff?1:0);
+          if (diff>2 || pct>0.005) {
+            g.__warn=true; warnCount++;
+            warnList.push(`${esc(g.gun_no)}# 枪出${fmt(J)}L / 销量${fmt(Number(sale))}L / 差${fmt(diff)}L`);
           }
-          if (v != null) { g.I = v; g.__fromFlow = true; updated++; }
-          else { g.I = g.H; g.__fromFlow = false; noFlow++; }  // 无交易=期初，枪出0
         }
       }
     }
-    box.style.display='block';
-    box.innerHTML = `<div class="fr-head">✅ 已按流水取泵码 · 盘点时刻 <b>${esc(FLOW_TIME)}</b></div>
-      <div class="fr-row"><span>流水覆盖的枪</span><b>${updated}</b></div>
-      <div class="fr-row"><span>无交易（枪出按 0）</span><b>${noFlow}</b></div>
-      <div class="fr-row"><span>本站枪总数</span><b>${total}</b></div>
-      ${mismatched ? `<div class="fr-row" style="color:#FF6B6B"><span>⚠ 周期不符（已跳过）</span><b>${mismatched}</b></div>` : ''}
-      <div class="fr-note">${mismatched ? '⚠ 有枪的流水泵码小于期初泵码——流水月份与当前会计月不符，这些枪已保留原值。请导入与当前会计月对应的流水。' : '期末泵码已更新，枪出 / 账面结存 / 盈亏已重算；下方抽盘表同步刷新。'}</div>`;
-    list.innerHTML = `<div class="file-item">📄 ${esc(FLOW_TIME==='上传时刻'?'流水':'预处理 JSON')} <span style="color:#3ECF8E">✓ 已取泵码</span></div>`;
+  }
+  box.style.display='block';
+  box.className='flow-result'+(warnCount?' has-warn':'');
+  box.innerHTML = `<div class="fr-head">✅ 已按统一盘点时刻 <b>${esc(FLOW_TIME)}</b> 取泵码${FLOW_CUT_TIME?'（全局设定）':'（流水末笔）'}</div>
+    <div class="fr-row"><span>流水覆盖的枪</span><b>${updated}</b></div>
+    <div class="fr-row"><span>无交易（枪出按 0）</span><b>${noFlow}</b></div>
+    <div class="fr-row"><span>本站枪总数</span><b>${total}</b></div>
+    <div class="fr-row"><span>倒挂补齐百万位</span><b>${wrapped}</b></div>
+    ${warnCount?`<div class="fr-row fr-warn"><span>⚠ 交叉校验待复核</span><b>${warnCount}</b></div>`:''}
+    ${wrapList.length?`<div class="fr-note">补齐明细（表盘原值 + N×10⁶）：${wrapList.join('、')}</div>`:''}
+    ${warnList.length?`<div class="fr-note fr-warn-note">⚠ 枪出与销量合计偏差超阈值（|差|&gt;2L 或 &gt;0.5%），仅提示复核、未改数字：${warnList.join('；')}</div>`:''}
+    <div class="fr-note">期末泵码 = 盘点时刻前最后一笔有效表盘值；倒挂时自动补齐百万位再算枪出。枪出 / 账面结存 / 盈亏已重算，下方抽盘表同步刷新。</div>`;
+  list.innerHTML = `<div class="file-item">📄 ${esc(FLOW_CUT_TIME?'盘点时刻 '+normTime(FLOW_CUT_TIME):'流水')} <span style="color:#3ECF8E">✓ 已取泵码</span></div>`;
   // 期末数据此刻才生效：点亮盘点时刻，重算仪表盘/卡片/抽盘表（保留液位仪已填的 L）
   PUMP_IN = true;
   showDataNote(DATA.meta || {});
@@ -541,6 +660,18 @@ async function aiRecog() {
       if (j.provider === 'fallback') window.__providerFallback = true;
     }
     renderRecog();
+    // 液位仪读数归属统一盘点时刻（全站通用锚点）；未设定则提醒
+    if (AUDIT_TIME) {
+      const mt = document.createElement('div');
+      mt.className = 'recog-moment';
+      mt.innerHTML = `🕐 本批液位仪读数归属统一盘点时刻 <b>${esc(AUDIT_TIME)}</b>（与流水共用锚点）。`;
+      rows.insertBefore(mt, rows.firstChild);
+    } else {
+      const mt = document.createElement('div');
+      mt.className = 'recog-moment warn';
+      mt.textContent = '🕐 尚未设定统一盘点时刻：液位仪读数将按其导出时刻归属。建议先在上方设定时刻，让流水与液位仪对齐。';
+      rows.insertBefore(mt, rows.firstChild);
+    }
     if (window.__providerFallback) {
       const tip2 = document.createElement('div');
       tip2.className = 'recog-provider-tip';
@@ -631,10 +762,11 @@ function genSheet() {
     const zi = side.includes('西') || side.includes('南') ? '西' : '东';
     const m = DATA.meta, st = m.station_name || m.station || '';
     const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
-    const titleTime = PUMP_IN && FLOW_TIME && FLOW_TIME !== '上传时刻' && FLOW_TIME !== '预处理时刻'
-      ? `盘点时刻 ${FLOW_TIME}` : `会计月 ${acct} · 期初数据`;
+    const effTime = AUDIT_TIME || FLOW_TIME;
+    const titleTime = (PUMP_IN || AUDIT_TIME) && effTime && effTime !== '上传时刻' && effTime !== '预处理时刻'
+      ? `统一盘点时刻 ${effTime}` : `会计月 ${acct} · 期初数据`;
     h += `<div class="psheet"><h2>${esc(st)}加油站经营数据抽盘表（${zi}区）</h2>
-      <div class="sub">单位名称：陕西高速延长石油有限责任公司　　${esc(titleTime)}　　盘点时刻以导入流水为准</div>
+      <div class="sub">单位名称：陕西高速延长石油有限责任公司　　${esc(titleTime)}　　流水取此刻前末笔泵码 · 液位仪读数归属此刻</div>
       <table class="ptable"><colgroup><col class="a"><col class="b"><col class="c">${'<col>'.repeat(10)}</colgroup>
       <thead><tr><th rowspan="2">油品</th><th rowspan="2">罐号</th><th rowspan="2">枪号</th>
         <th>期初库存</th><th>进货</th><th>调拨</th><th>回罐</th><th class="grp" colspan="3">泵码数（L）</th>
@@ -658,7 +790,10 @@ function genSheet() {
             h += `<td class="tankval" rowspan="${ng}">${fmt(t.D)}</td><td class="tankval" rowspan="${ng}">${fmt(t.E)}</td>`
                + `<td class="tankval" rowspan="${ng}">${fmt(t.F||0)}</td><td class="tankval" rowspan="${ng}">${fmt(Gt)}</td>`;
           }
-          h += `<td>${fmt(g.H)}</td><td>${fmtP(PUMP_IN?g.I:null)}</td><td>${fmtP(gunJ(g))}</td>`;
+          const wrapTitle = g.__wrapN>0 ? ` title="表盘原值 ${fmt(g.__rawPump)}，补齐 ${g.__wrapN} 位（+${g.__wrapN}×10⁶L）"` : '';
+          const wrapTag2 = g.__wrapN>0 ? `<span class="sheet-wrap">↺${g.__wrapN}</span>` : '';
+          const warnCls = g.__warn ? ' cell-warn' : '';
+          h += `<td>${fmt(g.H)}</td><td class="pm${warnCls}"${wrapTitle}>${fmtP(PUMP_IN?g.I:null)}${wrapTag2}</td><td class="j${warnCls}">${fmtP(gunJ(g))}</td>`;
           if (gi === 0) {
             h += `<td class="tankval" rowspan="${ng}">${fmtP(K)}</td>`
                + `<td class="tankval" rowspan="${ng}"><input class="L" value="${fmt(L)}" placeholder="待识别/填" data-key="${key}" data-k="${K==null?'':K}" oninput="onL(this)"></td>`
@@ -713,5 +848,6 @@ function onL(el) {
 /* ---------- 启动 ---------- */
 initRecogUrl();
 initSidePicker();
+initAuditTime();
 API = $('apiBase').value.trim();
 ping();
