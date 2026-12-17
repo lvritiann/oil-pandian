@@ -1,0 +1,21 @@
+{
+  "_note": "15站抽盘数据源配置：枪罐sheetId按枪罐对应表站序号；日报月报/V20为金山在线长file_id。2026-12-10 由 kdocs-cli search-files 全量搜索并与已验证的南沙(8)/华山(9)逐条比对确认。",
+  "_guntank_file": "RXnNR6uh11M8LLF7LLqArxs63HW5mRRGV",
+  "stations": [
+    {"no":1,  "name":"秦岭",     "gsheet":1,  "daily":"M4y49GYGc1MdR2ua1TxW1x8QodYNoSmce", "v20":"f2kR6z2ZB1M1GFBNdDxQxxaYci6rbvH4Z"},
+    {"no":2,  "name":"宁陕",     "gsheet":2,  "daily":"hgXAgcBQH9MCUty6817jrxLEvCQzZDHeM", "v20":"Eoq91j4aJrMm5mWyuAb3rxFc9tTjux7Rf"},
+    {"no":3,  "name":"洋县",     "gsheet":3,  "daily":"p5BSWSiys1MgKFqfSbsz1x2awBYVnUMhP", "v20":"pyey99eRpxMrC7crSjsp1xhiDPkjPjVCy"},
+    {"no":4,  "name":"汉中",     "gsheet":4,  "daily":"vERieN3aJrMm3ydoyspi1xDdNcX8oBcVA", "v20":"N2TsueuCurM2zuGs5qR2rxovicix2JuSB"},
+    {"no":5,  "name":"富平",     "gsheet":5,  "daily":"N87g2EGrK1MzCZKC21VvxxPnhESmfVEoM", "v20":"s6uZu7fzw9MJuTEfukdS1x52AVUXLVZGC"},
+    {"no":6,  "name":"韩城",     "gsheet":6,  "daily":"R5F1csdS8rMiCJmaMukyrxJ8X1vYSgtDu", "v20":"j5sbApnzw9MgKurPJ53krxST9PwCKQoya"},
+    {"no":7,  "name":"富县",     "gsheet":7,  "daily":"nw4hbRW4zxMDRSPCei5T1xd4ZHWCVgPPo", "v20":"mEKttXGrK1MWZ6mTqxRyrx71nHhspWeF8"},
+    {"no":8,  "name":"南沙",     "gsheet":8,  "daily":"zS2j9NNRKxM3MJ1TjSzK1x48HbAfwnWku", "v20":"DnNzYCHJVrMkbtfBYwbPrx21fBVw8QZxN"},
+    {"no":9,  "name":"华山",     "gsheet":9,  "daily":"Mn4Du3CmF1MorCJCsbxZrxMptF42DRZpA", "v20":"FnUDGnAuk9MAqMRF51HWxxExBy11SNqEF"},
+    {"no":10, "name":"白河",     "gsheet":10, "daily":"AoFK6yQew1Mc1MHTFsGmxxSvx4ggxNxU9", "v20":"zi3j34wZB1MLPhQmRJ61BxkjfALJbuVsj"},
+    {"no":11, "name":"旬阳",     "gsheet":11, "daily":"eW1TfZgCurMLLq6haoQfrxScb65ATXp5o", "v20":"juXqg6Juk9ME1EzYGf2Z1x2zcZVhBtPW5"},
+    {"no":12, "name":"略阳",     "gsheet":12, "daily":"NjBbkDX261MLsjjUcbYs1xNPNSxmNFLws", "v20":"eo7jMSCmF1MkTMMq92Q8rx2uppSmFRyGN"},
+    {"no":13, "name":"玉华宫",   "gsheet":13, "daily":"p6ry7WDZD1MLZCvkc3iD1x2YtxTuUp31y", "v20":"asJ7iNiS8rMUHsHbRC76rxDs6BiNHJXPb"},
+    {"no":14, "name":"照金",     "gsheet":14, "daily":"PxDtuqTLvrM946GsTtCFrxmoEumJ6w29o", "v20":"235i9RSAxrMeRSusBf4X1xSPjrMgiwemF"},
+    {"no":15, "name":"天汉水城", "gsheet":15, "daily":"2KDGxswZB1Mky3T9WdGVrx9EPJB5Tc52b", "v20":"r42BAxsACrMc63yCrwNK1xsW7PQQbZSCF"}
+  ]
+}
