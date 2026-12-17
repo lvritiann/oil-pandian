@@ -6,6 +6,15 @@
 { "generated_at": ..., "acct_month": "2026-12",
   "stations": { "南沙": {meta, sides}, ... } }
 """
+# Windows runner 控制台默认非 UTF-8，打印中文会崩；强制 utf-8 输出
+import sys as _sys
+try:
+    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
 import json, sys, time
 from pathlib import Path
 
