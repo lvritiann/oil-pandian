@@ -19,6 +19,13 @@
 import datetime, os, subprocess, sys
 from pathlib import Path
 
+# Windows runner 默认 cp1252，打印中文会 UnicodeEncodeError；强制 utf-8 输出
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 HERE = Path(__file__).parent
 WS = HERE.parent                       # 仓库根
 PY = sys.executable
