@@ -9,6 +9,15 @@
 - 逐文件单独提交，提交信息统一
 - 只打印每个文件的结果，不回显令牌
 """
+# Windows runner 控制台默认非 UTF-8，打印中文会崩；强制 utf-8 输出
+import sys as _sys
+try:
+    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
 import base64
 import json
 import os
