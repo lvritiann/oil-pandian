@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>高速延长成品油月度抽盘</title>
-<link rel="stylesheet" href="style.css?v=20261212b">
+<link rel="stylesheet" href="style.css?v=20261217a">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
@@ -79,9 +79,23 @@
       <div class="step-no">03</div>
       <div class="card-title">
         <h2>现场资料 · 出盘</h2>
-        <p>拖入流水 → 按上传时刻取每支枪最后一笔泵码；拖入液位仪照片 → 识别期末库存。两者同刻，才出盘。</p>
+        <p>先定统一盘点时刻 → 流水截止此刻取泵码、液位仪读数归属此刻，两者对齐才出盘。</p>
       </div>
     </div>
+
+    <!-- 全局盘点时刻：流水 & 液位仪统一锚点，精确到秒，全站通用 -->
+    <div class="audit-bar" id="auditBar">
+      <div class="ab-ico">🕐</div>
+      <div class="ab-main">
+        <div class="ab-title">统一盘点时刻 <span class="ab-scope">全站通用</span></div>
+        <div class="ab-desc">流水取此刻<b>之前</b>每支枪最后一笔有效泵码；液位仪读数归属此刻。液位仪自带时间与流水导出时间常有偏差，一律以此时刻为准做平衡。</div>
+      </div>
+      <div class="ab-input">
+        <input type="datetime-local" step="1" id="auditTime" aria-label="统一盘点时刻">
+      </div>
+      <div class="ab-state" id="auditState">未设定 · 流水默认取末笔时刻</div>
+    </div>
+
     <div class="card-body upload-grid">
 
       <div class="upload-card">
@@ -121,8 +135,9 @@
         <div id="flowList" class="file-list"></div>
         <div id="flowResult" class="flow-result" style="display:none"></div>
         <div class="flow-tip">
-          <b>盘点时刻</b> = 上传流水的截止时刻。系统按此刻取每支枪最后一笔泵码，覆盖期末泵码；无交易的枪按枪出 0；期初泵码不变。<br>
-          <b>流水 ≤12MB</b> 直接拖入即可；<b>超过 12MB</b>（如整月多站流水）先用 <b>tools\流水预处理.bat</b> 小软件选站导出 JSON，再拖进来。
+          <b>盘点时刻</b> 在上方统一设定（流水与液位仪共用）：系统取该时刻前每支枪<b>时间最新的一笔有效表盘泵码</b>覆盖期末泵码；未设定则取流水最后一笔时间。期初泵码不变。<br>
+          期初泵码为累计口径、流水泵码为表盘口径，二者相减会倒挂；系统自动在<b>百万位补齐 N 位</b>（表盘原值 + N×10⁶L）后再算枪出，结果框与卡片会标注原值供现场对账。<br>
+          <b>流水 ≤12MB</b> 直接拖入即可；<b>超过 12MB</b>（如整月多站流水）先用 <b>tools\流水预处理.bat</b> 小软件选站（可输入盘点时刻）导出 JSON，再拖进来。
         </div>
       </div>
 
@@ -163,6 +178,6 @@
   </div>
 </details>
 
-<script src="app.js?v=20261212b"></script>
+<script src="app.js?v=20261217a"></script>
 </body>
 </html>
