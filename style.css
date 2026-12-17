@@ -223,6 +223,10 @@ body{
   font-size:12.5px;flex-wrap:wrap}
 .gun-item:last-child{border-bottom:none}
 .gun-no{font-family:var(--display);font-weight:700;color:var(--text);min-width:52px}
+.gun-wrap{font-family:var(--mono);font-size:10.5px;font-weight:400;color:var(--gold-deep);
+  margin-left:6px;padding:1px 5px;border:1px solid var(--gold-deep);border-radius:5px;white-space:nowrap}
+.gun-warn{font-size:10.5px;font-weight:400;color:var(--bad);margin-left:5px;white-space:nowrap}
+.gun-warn-row{background:rgba(255,193,92,.06)}
 .gun-j{color:var(--text-mid);flex:1}
 .gun-j b{font-family:var(--mono);color:var(--gold);font-size:13px}
 .gun-pm{font-family:var(--mono);font-size:11px;color:var(--muted)}
@@ -302,8 +306,39 @@ table.tree tr.enter{animation:rowin .3s var(--spring) both}
 .flow-tip{font-size:12px;color:var(--muted);margin-top:16px;line-height:1.75;padding:13px 15px;
   background:var(--panel);border-radius:9px;border-left:2px solid var(--line)}
 .flow-tip b{color:var(--gold-deep)}
+.cut-row{display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap}
+.cut-row label{font-size:12px;color:var(--text-mid)}
+.cut-row input[type=datetime-local]{font-family:var(--mono);font-size:12.5px;color:var(--text);
+  background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:6px 9px}
+
+/* 全局统一盘点时刻：流水 & 液位仪共用锚点 */
+.audit-bar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;
+  margin:2px 24px 20px;padding:16px 20px;border-radius:13px;
+  background:linear-gradient(120deg,rgba(231,200,138,.07),rgba(20,28,40,.4));
+  border:1px solid var(--gold-deep);box-shadow:inset 0 0 0 1px rgba(231,200,138,.05),0 4px 18px rgba(0,0,0,.2)}
+.ab-ico{width:46px;height:46px;border-radius:11px;display:grid;place-items:center;font-size:23px;flex:none;
+  background:linear-gradient(140deg,var(--gold-bright),var(--gold-deep));box-shadow:0 4px 16px var(--gold-glow)}
+.ab-main{flex:1;min-width:220px}
+.ab-title{font-family:var(--serif);font-size:16px;font-weight:700;color:var(--gold-bright);letter-spacing:.04em;display:flex;align-items:center;gap:10px}
+.ab-scope{font-family:var(--sans);font-size:10px;font-weight:600;letter-spacing:.08em;color:var(--ok);
+  border:1px solid rgba(70,214,160,.4);background:rgba(70,214,160,.08);border-radius:20px;padding:2px 9px}
+.ab-desc{font-size:11.5px;color:var(--text-mid);margin-top:5px;line-height:1.6}
+.ab-desc b{color:var(--gold)}
+.ab-input input[type=datetime-local]{font-family:var(--mono);font-size:14px;color:var(--gold-bright);
+  background:var(--bg);border:1px solid var(--gold-deep);border-radius:8px;padding:9px 11px;min-width:210px;
+  color-scheme:dark}
+.ab-input input[type=datetime-local]:focus{outline:none;box-shadow:0 0 0 3px var(--gold-glow)}
+.ab-state{flex-basis:100%;font-family:var(--mono);font-size:11.5px;color:var(--muted);padding-left:62px;margin-top:-4px}
+.audit-bar.set{border-color:var(--ok);box-shadow:inset 0 0 0 1px rgba(70,214,160,.12)}
+.audit-bar.set .ab-ico{background:linear-gradient(140deg,#7FF0C4,var(--ok))}
+.audit-bar.set .ab-state{color:var(--ok)}
 .flow-result{margin-top:16px;border:1px solid var(--line);border-left:3px solid var(--ok);
   border-radius:0 11px 11px 0;background:var(--panel);padding:15px 17px}
+.flow-result.has-warn{border-left-color:var(--gold)}
+.fr-row.fr-warn span,.fr-warn-note{color:var(--gold-deep)}
+.fr-warn-note{background:rgba(255,193,92,.07);border-radius:6px;padding:7px 9px}
+.sheet-wrap{font-family:var(--mono);font-size:9px;color:var(--gold-deep);margin-left:2px}
+.cell-warn{background:rgba(255,193,92,.16)}
 .fr-head{font-size:13px;color:var(--text);margin-bottom:10px}
 .fr-head b{font-family:var(--mono);color:var(--gold)}
 .fr-row{display:flex;justify-content:space-between;padding:7px 0;border-top:1px dashed var(--line-soft);font-size:13px}
@@ -324,6 +359,10 @@ table.tree tr.enter{animation:rowin .3s var(--spring) both}
 .recog-side.none{background:var(--panel);color:var(--muted)}
 .recog-field{font-family:var(--sans);font-size:10.5px;color:var(--ok);background:rgba(70,214,160,.1);
   border:1px solid rgba(70,214,160,.3);border-radius:5px;padding:1px 6px;margin-left:7px;white-space:nowrap}
+.recog-moment{margin-bottom:12px;font-size:12px;line-height:1.55;color:var(--ok);
+  background:rgba(70,214,160,.08);border:1px solid rgba(70,214,160,.28);border-radius:7px;padding:8px 11px}
+.recog-moment b{font-family:var(--mono);color:var(--gold-bright)}
+.recog-moment.warn{color:#FFB454;background:rgba(255,180,84,.07);border-color:rgba(255,180,84,.28)}
 .recog-reject-tip{margin-top:11px;font-size:11.5px;line-height:1.6;color:#FFB454;
   background:rgba(255,161,27,.08);border:1px solid rgba(255,161,27,.3);border-radius:8px;padding:9px 11px}
 .recog-provider-tip{margin-top:11px;font-size:11.5px;line-height:1.6;color:var(--ok);
