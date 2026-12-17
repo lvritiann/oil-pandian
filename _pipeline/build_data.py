@@ -1,0 +1,51 @@
+# -*- coding: utf-8 -*-
+"""聚合 15 站抽盘数据 → site/data/pandian_data.json（推 GitHub，供 Pages 网页读取）。
+
+用法: python build_data.py [日号]   默认 9
+产物结构:
+{ "generated_at": ..., "acct_month": "2026-12",
+  "stations": { "南沙": {meta, sides}, ... } }
+"""
+import json, sys, time
+from pathlib import Path
+
+HERE = Path(__file__).parent
+STATIONS = ["秦岭", "宁陕", "洋县", "汉中", "富平", "韩城", "富县", "南沙",
+            "华山", "白河", "旬阳", "略阳", "玉华宫", "照金", "天汉水城"]
+
+def main():
+    day = sys.argv[1] if len(sys.argv) > 1 else "9"
+    stations = {}
+    missing = []
+    for n in STATIONS:
+        jp = HERE / f"{n}_pandian.json"
+        if not jp.exists():
+            missing.append(n); continue
+        d = json.loads(jp.read_text(encoding="utf-8"))
+        m = d.get("meta", {})
+        m["snapshot"] = f"2026-12-{int(m.get('snapshot_day', day)):02d} 12:00"
+        m["station_name"] = n
+        stations[n] = d
+    # 宁陕命名特例
+    if "宁陕" in missing and (HERE / "ningshan_pandian.json").exists():
+        d = json.loads((HERE / "ningshan_pandian.json").read_text(encoding="utf-8"))
+        m = d.get("meta", {})
+        m["snapshot"] = f"2026-12-{int(m.get('snapshot_day', day)):02d} 12:00"
+        m["station_name"] = "宁陕"
+        stations["宁陕"] = d
+        missing.remove("宁陕")
+
+    out = HERE.parent / "data" / "pandian_data.json"
+    out.parent.mkdir(exist_ok=True)
+    payload = {
+        "generated_at": time.strftime("%Y-%m-%d %H:%M"),
+        "acct_month": "2026-12",
+        "snapshot_day": int(day),
+        "stations": stations,
+    }
+    out.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"[生成] {out}  ({out.stat().st_size//1024} KB)")
+    print(f"  站数={len(stations)} 缺失={missing or '无'}")
+
+if __name__ == "__main__":
+    main()
