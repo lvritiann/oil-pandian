@@ -133,14 +133,28 @@ def main():
     init_pump = {s: pump(p_init, s, range(2, init_end + 1)) for s in sides}
     end_pump = {s: pump(p_end, s, range(block_start + 2, nxt)) for s in sides}
 
-    # ---- 3) 库存日报合计行（按油品）----
-    inv = read_range(daily, 14, 4, 5, 0, 30)
-    INV = {}
-    for label, row in [("西（南）", 4), ("东（北）", 5)]:
+    # ---- 3) 库存日报：逐日结账取数（★不读合计行 row4/5：其期末库存=0、损溢是伪值）----
+    # 逐日账自洽：期末 = 期初 + 进货 + 调拨 - 销售 + 本期损溢（已实测残差=0）
+    # 账期初 D = 首个已结账日的期初库存；累计进货 E = 所有已结账日进货之和
+    # 已结账日判定：期末库存列(col33/34/35)至少有一个 > 0；未结账日(期末=0)自动跳过
+    inv = read_range(daily, 14, 0, 55, 0, 42)
+    QCOLS, JHCOLS, QMCOLS = (3, 4, 5), (13, 14, 15), (33, 34, 35)
+    OILC = ("0#", "92#", "95#")
+    def nv(r, c): return num(inv.get((r, c), ""))
+    def closed_rows(par):
+        return [r for r in range(6, 52) if (r - par) % 2 == 0 and any(nv(r, c) > 0 for c in QMCOLS)]
+    INV, CLOSED_DAY = {}, {}
+    for label, par in [("西（南）", 0), ("东（北）", 1)]:
+        rows = closed_rows(par)
+        first = rows[0] if rows else (6 if par == 0 else 7)
         INV[label] = {
-            "D": {"0#": num(inv.get((row, 3), "")), "92#": num(inv.get((row, 4), "")), "95#": num(inv.get((row, 5), ""))},
-            "E": {"0#": num(inv.get((row, 13), "")), "92#": num(inv.get((row, 14), "")), "95#": num(inv.get((row, 15), ""))},
+            "D": {o: nv(first, c) for o, c in zip(OILC, QCOLS)},
+            "E": {o: sum(nv(r, c) for r in rows) for o, c in zip(OILC, JHCOLS)},
         }
+        # 日号标签只写在西南行(偶数行)，东北行(奇数行)该列为空 → 取其前一行标签
+        tag_row = rows[-1] if par == 0 else rows[-1] - 1
+        CLOSED_DAY[label] = str(inv.get((tag_row, 0), "")).strip() if rows else ""
+    print(f"[库存日报] 已结账日 西南末日={CLOSED_DAY['西（南）']} 东北末日={CLOSED_DAY['东（北）']} (未结账日期末=0已跳过)")
 
     # ---- 4) V20罐表：sheetId 映射 + 逐罐累计进货（用于多罐分摊）----
     vinfo = read_range(v20, 1, 0, 2, 0, 1)  # 占位，实际用表名
@@ -170,8 +184,10 @@ def main():
     result = {"meta": {"station": station, "snapshot_day": actual_day,
                        "requested_day": day,
                        "data_note": (f"请求日号{day}未填报，实际取最新可用日号{actual_day}" if actual_day != day else ""),
-                       "sources": {"枪罐映射": "枪罐对应表", "泵码": "日报月报sheet1",
-                                   "库存": "库存日报sheet14合计 + V20罐表分摊"}},
+                       "sources": {"枪罐映射": "枪罐对应表", "泵码": "日报月报sheet1(流水覆盖至盘点时刻)",
+                                   "期初+进货": "库存日报sheet14逐日结账(末结账日%s/%s)" % (CLOSED_DAY['西（南）'], CLOSED_DAY['东（北）']),
+                                   "账面算法": "K=期初D+进货E-销售J(泵码相减); 损益M=液位仪L-K",
+                                   "V20": "仅三方校验，不作数据源"}},
               "sides": {}}
     for label, mapping in sides.items():
         # 按油品分组，统计每油品罐数用于分摊
