@@ -54,10 +54,20 @@ def main():
     print(f"抽盘数据云端刷新 · 自动日号={day} · {datetime.datetime.now()}", flush=True)
     print("=" * 60, flush=True)
 
-    # 认证自检
+    # 认证自检：解析 auth status 的 JSON，兼容任意空格/换行
+    import json as _json
     st = subprocess.run(["kdocs-cli", "auth", "status"], capture_output=True,
                         text=True, encoding="utf-8")
-    if "authenticated\": true" not in (st.stdout or "").replace(" ", ""):
+    authed = False
+    for line in (st.stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                authed = bool(_json.loads(line).get("authenticated"))
+            except Exception:
+                pass
+            break
+    if not authed:
         print("[致命] kdocs-cli 未认证，终止", flush=True)
         raise SystemExit(2)
     print("[认证] kdocs-cli 已登录", flush=True)
