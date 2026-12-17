@@ -1,0 +1,67 @@
+name: 抽盘数据每日自动抽取
+
+# 北京时间 = UTC+8。cron 用 UTC：
+#   00:30 → 北京 08:30
+#   02:30 → 北京 10:30
+#   05:30 → 北京 13:30
+#   08:30 → 北京 16:30
+#   14:00 → 北京 22:00
+on:
+  schedule:
+    - cron: '30 0,2,5,8 * * *'
+    - cron: '0 14 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pandian-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装 kdocs-cli
+        shell: pwsh
+        run: |
+          $ver = '2.9.17'
+          $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+          $url = "https://wpsai.wpscdn.cn/skillhub/pro/v$ver/releases/kdocs-cli-$ver-windows-$arch.zip"
+          $tmp = Join-Path $env:RUNNER_TEMP "kdocs-cli.zip"
+          Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing
+          $dir = Join-Path $env:RUNNER_TEMP "kdocs-cli"
+          Expand-Archive -Path $tmp -DestinationPath $dir -Force
+          $exe = Get-ChildItem -Path $dir -Filter 'kdocs-cli.exe' -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'kdocs-cli.exe 未找到' }
+          Add-Content -Path $env:GITHUB_PATH -Value $exe.Directory.FullName
+
+      - name: 还原金山登录态
+        shell: pwsh
+        env:
+          KDOCS_TOKEN: ${{ secrets.KDOCS_TOKEN }}
+        run: |
+          if (-not $env:KDOCS_TOKEN) { throw '缺少 secret KDOCS_TOKEN' }
+          kdocs-cli auth set-token $env:KDOCS_TOKEN
+          kdocs-cli auth status
+
+      - name: 跑抽盘数据管道
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python _pipeline/daily_refresh.py
+
+      - name: 完成
+        shell: pwsh
+        run: Write-Host '抽盘数据刷新已提交，Pages 约 1 分钟后更新。'
