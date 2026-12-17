@@ -1,0 +1,203 @@
+# -*- coding: utf-8 -*-
+"""通用抽盘数据提取器：任意站，枪罐映射/泵码/库存全部动态读取，罐数/枪数任意。
+
+用法: python extract_station.py <站名> <枪罐sheetId> <日报月报file_id> <V20表file_id> <抽盘日号> <输出json>
+  e.g. python extract_station.py 华山 9 Mn4Du3CmF1MorCJCsbxZrxMptF42DRZpA FnUDGnAuk9MAqMRF51HWxxExBy11SNqEF 9 huashan_pandian.json
+
+数据源（全部在线真实）：
+  1) 枪罐对应表 RXnNR6uh11M8LLF7LLqArxs63HW5mRRGV 的指定 sheet：
+     西/南块 col1=枪号 col2=油品 col3=罐号；东/北块 col6=枪号 col7=油品 col8=罐号
+  2) 日报月报表 sheet1 日泵码数明细：期初行2-9，日号N块首行=32+(序位)*32，
+     泵码数量列 col7(西南)/col16(东北)；枪号 col1/col10；油品 col2/col11
+  3) 日报月报表 sheet14 库存日报：合计行4(西南)/5(东北)，
+     期初 col3/4/5；进货 col13/14/15；销售 col28/29/30
+  4) V20表罐表：sheetId 由表名映射（南站1#罐…北站6#罐），行=4+(日期-2025-12-26)，
+     期初 col9、累计进货 col8、账面 col10、实际库存 col3；用于东站0#多罐分摊
+"""
+import json, subprocess, sys, re, time
+from collections import OrderedDict
+
+GUN_TANK_FILE = "RXnNR6uh11M8LLF7LLqArxs63HW5mRRGV"
+
+def cli_json(cmd, tries=4):
+    """金山 CLI 调用 + 指数退避重试。批量跑时 API 偶发抖动/限流，单跑都正常。"""
+    last = None
+    for i in range(tries):
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+        try:
+            line = next(l for l in p.stdout.splitlines() if l.strip().startswith('{'))
+            d = json.loads(line)
+            if d.get("code") == 0 or d.get("detail") is not None:
+                return d
+            last = f"code={d.get('code')} {d.get('message','')}"
+        except Exception as e:
+            last = f"{type(e).__name__}: {e} | out={p.stdout[:120]} | err={p.stderr[:120]}"
+        if i < tries - 1:
+            time.sleep(0.8 * (i + 1))
+    raise RuntimeError(f"金山API重试{tries}次仍失败: {last}")
+
+def read_range(file_id, sheet_id, r0, r1, c0, c1):
+    args = json.dumps({"file_id": file_id, "worksheet_id": sheet_id,
+                       "range": {"rowFrom": r0, "rowTo": r1, "colFrom": c0, "colTo": c1}},
+                      ensure_ascii=False)
+    d = cli_json(["kdocs-cli", "sheet", "get-range-data", "--args", args])
+    M = {}
+    raw = (d.get("detail") or {}).get("rangeData") or []   # 空区会返回 null，必须容错
+    for x in raw:
+        t = x.get("cellText", "")
+        if isinstance(t, list):
+            t = "".join(str(z) for z in t)
+        M[(x["rowFrom"], x["colFrom"])] = str(t).strip()
+    return M
+
+def num(s):
+    s = str(s).replace(",", "").strip()
+    if s in ("", "-", "0"):
+        return 0.0
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+r2 = lambda x: round(x + 1e-9, 2)
+
+def main():
+    station, gsheet, daily, v20, day, outfile = sys.argv[1:7]
+    day = int(day)
+    acct_seq = (day - 26) % 30   # V20 罐表行号用：26->0 ... 31->5, 1->6 ... 25->29
+
+    # ---- 1) 枪罐映射（动态），保留每个罐出现的顺序 ----
+    gm = read_range(GUN_TANK_FILE, int(gsheet), 0, 40, 0, 9)
+    sides = OrderedDict()
+    for label, gc, oc, tc in [("西（南）", 1, 2, 3), ("东（北）", 6, 7, 8)]:
+        mapping = OrderedDict()   # 罐号 -> {oil, guns:[]}
+        for r in range(1, 41):
+            gun = gm.get((r, gc), "").strip()
+            oil = gm.get((r, oc), "").strip()
+            tank = gm.get((r, tc), "").strip()
+            if not gun or gun == "0" or not oil or not tank:
+                continue
+            oil = oil.replace("柴油", "").replace("汽油", "").strip() or oil
+            if tank not in mapping:
+                mapping[tank] = {"oil": oil, "guns": []}
+            mapping[tank]["guns"].append(gun)
+        sides[label] = mapping
+        print(f"[{label}] 罐数={len(mapping)}: " + ", ".join(f"{t}({v['oil']},{len(v['guns'])}枪)" for t, v in mapping.items()))
+
+    # ---- 2) 泵码：★ 布局自动探测（各站枪数不同，块步长/期初行数都不一样）----
+    # sheet1 结构：行0 表头(列0=日号, 列1='枪号')，行1 子表头(金额/数量)，
+    # 每个日号块 = 2 行表头 + N 行枪（N=该站枪数，南沙8/秦岭20）。
+    # 期初区在行2起，直到下一个日号块标记前。
+    head = read_range(daily, 1, 0, 700, 0, 2)
+    block_rows = {}
+    for (r, c), v in head.items():
+        if c == 0 and v.isdigit() and head.get((r, 1), "").strip() == "枪号":
+            block_rows[int(v)] = r
+    actual_day = day
+    if day not in block_rows:
+        # 站未填报到指定日（如宁陕只到8号）→ 用最新可用日，并在 meta 明确标注，绝不编造
+        cand = [d for d in block_rows if 1 <= d <= 25]
+        if not cand:
+            raise RuntimeError(f"日报无任何本月日号块；探测到={sorted(block_rows)}")
+        actual_day = max(cand)
+        print(f"[警告] {station} 未找到日号{day}，改用最新可用日号{actual_day}（真实数据，已标注）")
+    block_start = block_rows[actual_day]
+    # 期初区 = 行2 到第一个日号块首行之前
+    first_block = min(block_rows.values())
+    init_end = first_block - 1
+    p_init = read_range(daily, 1, 2, init_end, 0, 16)
+    # 日块数据行 = 块首行+2 到 下一块之前（取足够长，pump 会按枪号过滤）
+    nxt = min([r for r in block_rows.values() if r > block_start] or [block_start + 60])
+    p_end = read_range(daily, 1, block_start + 2, nxt - 1, 0, 16)
+    print(f"[泵码] 探测块数={len(block_rows)} 日号{day}块首行={block_start} 期初行2~{init_end} 数据行{block_start+2}~{nxt-1}")
+
+    def pump(M, side_label, rows):
+        gn, qt = (1, 7) if side_label == "西（南）" else (10, 16)
+        out = {}
+        for r in rows:
+            g = M.get((r, gn), "").strip()
+            v = num(M.get((r, qt), ""))
+            if g and g != "0" and v:
+                out[g] = v
+        return out
+
+    init_pump = {s: pump(p_init, s, range(2, init_end + 1)) for s in sides}
+    end_pump = {s: pump(p_end, s, range(block_start + 2, nxt)) for s in sides}
+
+    # ---- 3) 库存日报合计行（按油品）----
+    inv = read_range(daily, 14, 4, 5, 0, 30)
+    INV = {}
+    for label, row in [("西（南）", 4), ("东（北）", 5)]:
+        INV[label] = {
+            "D": {"0#": num(inv.get((row, 3), "")), "92#": num(inv.get((row, 4), "")), "95#": num(inv.get((row, 5), ""))},
+            "E": {"0#": num(inv.get((row, 13), "")), "92#": num(inv.get((row, 14), "")), "95#": num(inv.get((row, 15), ""))},
+        }
+
+    # ---- 4) V20罐表：sheetId 映射 + 逐罐累计进货（用于多罐分摊）----
+    vinfo = read_range(v20, 1, 0, 2, 0, 1)  # 占位，实际用表名
+    vlist = cli_json(["kdocs-cli", "sheet", "get-sheets-info", "--file-id", v20])
+    sheet_by_name = {s["sheetName"]: s["sheetId"] for s in vlist["detail"]["sheetsInfo"]}
+    def tank_sheet(tank, side_label):
+        prefix = "南站" if side_label == "西（南）" else "北站"
+        name = prefix + tank
+        for nm, sid in sheet_by_name.items():
+            if name in nm:
+                return sid
+        return None
+
+    # 每个罐的累计进货（V20）
+    tank_accum = {}
+    for label, mapping in sides.items():
+        for tank, info in mapping.items():
+            sid = tank_sheet(tank, label)
+            if not sid:
+                tank_accum[(label, tank)] = 0.0
+                continue
+            Mv = read_range(v20, sid, 339, 351 + acct_seq, 0, 12)
+            accum = r2(sum(num(Mv.get((rr, 8), "")) for rr in range(339, 352 + acct_seq)))
+            tank_accum[(label, tank)] = accum
+
+    # ---- 5) 组装：任意罐数/枪数，枪按真实映射，库存按油品汇总并对同油品多罐分摊 ----
+    result = {"meta": {"station": station, "snapshot_day": actual_day,
+                       "requested_day": day,
+                       "data_note": (f"请求日号{day}未填报，实际取最新可用日号{actual_day}" if actual_day != day else ""),
+                       "sources": {"枪罐映射": "枪罐对应表", "泵码": "日报月报sheet1",
+                                   "库存": "库存日报sheet14合计 + V20罐表分摊"}},
+              "sides": {}}
+    for label, mapping in sides.items():
+        # 按油品分组，统计每油品罐数用于分摊
+        oil_tanks = {}
+        for tank, info in mapping.items():
+            oil_tanks.setdefault(info["oil"], []).append(tank)
+        side_out = []
+        for tank, info in mapping.items():
+            oil = info["oil"]
+            guns = []
+            for g in info["guns"]:
+                h = init_pump[label].get(g, 0.0)
+                i = end_pump[label].get(g, h)
+                guns.append({"gun_no": g, "H": r2(h), "I": r2(i), "J": r2(i - h), "G": 0.0})
+            Jt = r2(sum(x["J"] for x in guns))
+            # 期初/进货：按油品；同油品多罐按V20累计进货比例分摊进货，期初按罐表值(近似用合计/罐数)
+            same = oil_tanks[oil]
+            total_accum = sum(tank_accum[(label, t)] for t in same)
+            share = tank_accum[(label, tank)] / total_accum if total_accum else 1.0 / len(same)
+            D = r2(INV[label]["D"].get(oil, 0) / len(same))
+            E = r2(INV[label]["E"].get(oil, 0) * share)
+            K = r2(D + E - Jt)
+            side_out.append({"tank": tank, "oil": oil, "guns": guns,
+                             "D": D, "E": E, "F": 0.0, "G_total": 0.0,
+                             "J_total": Jt, "K": K, "L": 0.0, "M": None})
+        result["sides"][label] = side_out
+
+    Path_out = outfile
+    open(Path_out, "w", encoding="utf-8").write(json.dumps(result, ensure_ascii=False, indent=2))
+    print("[生成]", Path_out)
+    for label, arr in result["sides"].items():
+        print("===", label, "===")
+        for t in arr:
+            print(f"  {t['oil']} {t['tank']}: 枪{','.join(g['gun_no'] for g in t['guns'])} "
+                  f"D={t['D']} E={t['E']} J={t['J_total']} K={t['K']}")
+
+if __name__ == "__main__":
+    main()
