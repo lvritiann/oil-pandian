@@ -14,6 +14,15 @@
   4) V20表罐表：sheetId 由表名映射（南站1#罐…北站6#罐），行=4+(日期-2025-12-26)，
      期初 col9、累计进货 col8、账面 col10、实际库存 col3；用于东站0#多罐分摊
 """
+# Windows runner 控制台默认非 UTF-8，打印中文会崩；强制 utf-8 输出
+import sys as _sys
+try:
+    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    _sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
 import json, subprocess, sys, re, time
 from collections import OrderedDict
 
