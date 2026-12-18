@@ -138,7 +138,8 @@ def main():
     # 账期初 D = 首个已结账日的期初库存；累计进货 E = 所有已结账日进货之和
     # 已结账日判定：期末库存列(col33/34/35)至少有一个 > 0；未结账日(期末=0)自动跳过
     inv = read_range(daily, 14, 0, 55, 0, 42)
-    QCOLS, JHCOLS, QMCOLS = (3, 4, 5), (13, 14, 15), (33, 34, 35)
+    QCOLS, JHCOLS, DBCOLS, XSCOLS, QMCOLS, SYCOLS = \
+        (3,4,5), (13,14,15), (23,24,25), (28,29,30), (33,34,35), (38,39,40)
     OILC = ("0#", "92#", "95#")
     def nv(r, c): return num(inv.get((r, c), ""))
     def closed_rows(par):
@@ -147,12 +148,18 @@ def main():
     for label, par in [("西（南）", 0), ("东（北）", 1)]:
         rows = closed_rows(par)
         first = rows[0] if rows else (6 if par == 0 else 7)
+        last = rows[-1] if rows else first
         INV[label] = {
             "D": {o: nv(first, c) for o, c in zip(OILC, QCOLS)},
             "E": {o: sum(nv(r, c) for r in rows) for o, c in zip(OILC, JHCOLS)},
+            "F": {o: sum(nv(r, c) for r in rows) for o, c in zip(OILC, DBCOLS)},   # 调拨/回罐
+            "XS": {o: sum(nv(r, c) for r in rows) for o, c in zip(OILC, XSCOLS)},  # 日报销售(全账期口径)
+            "QM": {o: nv(last, c) for o, c in zip(OILC, QMCOLS)},                  # 末结账日期末实盘
+            "SY": {o: sum(nv(r, c) for r in rows) for o, c in zip(OILC, SYCOLS)},  # 本期损溢逐日累加
         }
         # 日号标签只写在西南行(偶数行)，东北行(奇数行)该列为空 → 取其前一行标签
-        tag_row = rows[-1] if par == 0 else rows[-1] - 1
+        # 华山这类关停站 closed_rows 为空，必须容错，不能 rows[-1] 越界
+        tag_row = (rows[-1] if par == 0 else rows[-1] - 1) if rows else (6 if par == 0 else 7)
         CLOSED_DAY[label] = str(inv.get((tag_row, 0), "")).strip() if rows else ""
     print(f"[库存日报] 已结账日 西南末日={CLOSED_DAY['西（南）']} 东北末日={CLOSED_DAY['东（北）']} (未结账日期末=0已跳过)")
 
@@ -186,7 +193,7 @@ def main():
                        "data_note": (f"请求日号{day}未填报，实际取最新可用日号{actual_day}" if actual_day != day else ""),
                        "sources": {"枪罐映射": "枪罐对应表", "泵码": "日报月报sheet1(流水覆盖至盘点时刻)",
                                    "期初+进货": "库存日报sheet14逐日结账(末结账日%s/%s)" % (CLOSED_DAY['西（南）'], CLOSED_DAY['东（北）']),
-                                   "账面算法": "K=期初D+进货E-销售J(泵码相减); 损益M=液位仪L-K",
+                                   "账面算法": "快照K=期初+进货+调拨-日报销售(日报口径,仅供校验); 页面结算K=期初+进货+调拨+回罐-流水泵码J(用户四数口径),损益M=液位仪L-K",
                                    "V20": "仅三方校验，不作数据源"}},
               "sides": {}}
     for label, mapping in sides.items():
@@ -209,9 +216,14 @@ def main():
             share = tank_accum[(label, tank)] / total_accum if total_accum else 1.0 / len(same)
             D = r2(INV[label]["D"].get(oil, 0) / len(same))
             E = r2(INV[label]["E"].get(oil, 0) * share)
-            K = r2(D + E - Jt)
+            F = r2(INV[label]["F"].get(oil, 0) * share)
+            XS = r2(INV[label]["XS"].get(oil, 0) * share)
+            # 快照K只用日报自身账：账面=期初+进货+调拨-日报销售 = 期末库存-累计损溢。
+            # 与"泵码快照J"(可能只填到早期日号)彻底解耦，消除时点错配造成的万级假差。
+            # 注意：此K仅供快照校验；页面运行时由 app.js tankK() 按流水泵码J实时重算(用户四数口径)。
+            K = r2(D + E + F - XS)
             side_out.append({"tank": tank, "oil": oil, "guns": guns,
-                             "D": D, "E": E, "F": 0.0, "G_total": 0.0,
+                             "D": D, "E": E, "F": F, "G_total": 0.0,
                              "J_total": Jt, "K": K, "L": 0.0, "M": None})
         result["sides"][label] = side_out
 
