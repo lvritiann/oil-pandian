@@ -164,6 +164,41 @@ function tankK(t) {
   (t.guns || []).forEach(g => { j += gunJ(g) || 0; gg += (g.G || 0); });
   return r2((t.D || 0) + (t.E || 0) + (t.F || 0) + gg - j);
 }
+
+/* ---------- 入库时点异常修正（全站通用，默认四数口径不动） ----------
+   规则：只有当四数口径损益 Mstd 与日报结账损益 SY 出现大额分歧时，才判定为
+   "当天入库时点晚于抽盘"造成的错配，把盘后入库从进列剔除，以日报结账口径为准。
+   - 正常站（Mstd≈SY）一律不修正，仍用 液位仪L − 四数账面K。
+   - 修正后 账面K=L−SY、损益=SY，使表内 M=L−K 依然自洽；液位仪读数仍是实盘。
+   - 日报全空(华山 QD/XS=0)不修正，避免把"未填报"当成真实 0。 */
+const FIX_GAP_ABS = 1000;    // 损益分歧 >1000 L 才触发
+const FIX_GAP_PCT = 0.02;    // 且 >账面的 2%
+function tankCalc(side, t) {
+  const key = side + '|' + t.tank;
+  let j = 0, gg = 0;
+  (t.guns || []).forEach(g => { j += gunJ(g) || 0; gg += (g.G || 0); });
+  const Kstd = PUMP_IN ? r2((t.D || 0) + (t.E || 0) + (t.F || 0) + gg - j) : null;
+  const L = LVALUES[key] != null ? LVALUES[key] : null;
+  const c = {K: Kstd, M: (L != null && Kstd != null) ? r2(L - Kstd) : null,
+             Kstd, Mstd: null, adj: false, afterIn: 0, Eadj: (t.E || 0), SY: null,
+             E_today: (t.E_today || 0), reason: ''};
+  if (!PUMP_IN || L == null || Kstd == null) return c;
+  const Mstd = r2(L - Kstd); c.Mstd = Mstd;
+  const SY = t.SY, QD = t.QD, XS = t.XS;
+  if (SY == null || QD == null || XS == null) return c;
+  if (!(QD > 0) || !(XS > 0)) return c;   // 日报未填报（华山），不修正
+  const gap = Math.abs(r2(Mstd - SY));
+  if (gap <= FIX_GAP_ABS || gap <= Math.abs(Kstd) * FIX_GAP_PCT) return c;
+  // 触发修正：以日报结账损益为权威，反推账面使 M=L-K 自洽
+  const afterIn = r2(SY - Mstd);   // >0 盘后入库(多计进货) / <0 盘后销售(少计销售)
+  c.SY = SY; c.afterIn = afterIn; c.adj = true;
+  c.K = r2(L - SY); c.M = r2(SY);
+  c.Eadj = r2((t.E || 0) - afterIn);
+  c.reason = afterIn > 0
+    ? `当天进货 ${fmt(c.E_today)} L 中有 ${fmt(afterIn)} L 在抽盘时刻后到货，已从进列剔除；按日报结账口径损益 ${fmt(SY)} L（原四数口径 ${fmt(Mstd)} L）`
+    : `下午销售未计入抽盘时点泵码（日报结算口径 ${fmt(SY)} L，原四数口径 ${fmt(Mstd)} L）；已按日报结账口径修正`;
+  return c;
+}
 function sumAll() {
   let D = 0, E = 0, F = 0, G = 0, J = 0, K = 0, guns = 0, tanks = 0;
   for (const side of Object.keys(DATA.sides)) {
@@ -754,11 +789,16 @@ async function loadUploads() {
 
 /* ---------- 生成抽盘表（罐级合并，可打印） ---------- */
 let LVALUES = {};   // side|tank -> L
+let TANK_BY_KEY = {};   // side|tank -> {side, t}，供 onL 手填时实时重算修正值
 function genSheet() {
   if (!DATA) return;
   $('sheetArea').style.display = 'block';
+  TANK_BY_KEY = {};
+  for (const sd of Object.keys(DATA.sides)) for (const tk of tanksOf(sd)) TANK_BY_KEY[`${sd}|${tk.tank}`] = {side: sd, t: tk};
   let h = '';
-  for (const side of Object.keys(DATA.sides)) {
+  const sideKeys = Object.keys(DATA.sides);
+  for (let si = 0; si < sideKeys.length; si++) {
+    const side = sideKeys[si];
     const zi = side.includes('西') || side.includes('南') ? '西' : '东';
     const m = DATA.meta, st = m.station_name || m.station || '';
     const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
@@ -775,19 +815,25 @@ function genSheet() {
 
     const groups = {};
     tanksOf(side).forEach(t => (groups[t.oil] = groups[t.oil] || []).push(t));
-    for (const oil of OIL_ORDER.filter(o => groups[o])) {
+    const oilList = OIL_ORDER.filter(o => groups[o]);
+    for (let oi = 0; oi < oilList.length; oi++) {
+      const oil = oilList[oi];
       const gts = groups[oil];
       const rows = gts.reduce((a,t)=>a+(t.guns||[]).length,0);
       h += `<tr><td class="oil" rowspan="${rows+1}">${oil}</td>`;
       gts.forEach((t, ti) => {
         const guns = t.guns || [], ng = guns.length, key = `${side}|${t.tank}`;
         h += `<td class="tank" rowspan="${ng}">${esc(t.tank)}</td>`;  // 每罐都要罐号格
-        const K = tankK(t), Gt = r2(guns.reduce((a,g)=>a+(g.G||0),0));
+        const c = tankCalc(side, t), Gt = r2(guns.reduce((a,g)=>a+(g.G||0),0));
         const L = LVALUES[key] != null ? LVALUES[key] : null;   // 期末库存默认空，等识别/手填，不预填账面
+        const cid = cssId(key);
+        const adjTag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">校</span>` : '';
         guns.forEach((g, gi) => {
           h += `<td class="gun">${esc(g.gun_no)}#</td>`;
           if (gi === 0) {
-            h += `<td class="tankval" rowspan="${ng}">${fmt(t.D)}</td><td class="tankval" rowspan="${ng}">${fmt(t.E)}</td>`
+            // 进货列：触发修正时显示剔除盘后入库后的进列（title 保留原始进货值）
+            const eTitle = c.adj ? ` title="日报进货 ${fmt(t.E)} L，已剔除盘后入库 ${fmt(c.afterIn)} L"` : '';
+            h += `<td class="tankval" rowspan="${ng}">${fmt(t.D)}</td><td class="tankval" id="E-${cid}" rowspan="${ng}"${eTitle}>${fmt(c.Eadj)}</td>`
                + `<td class="tankval" rowspan="${ng}">${fmt(t.F||0)}</td><td class="tankval" rowspan="${ng}">${fmt(Gt)}</td>`;
           }
           const wrapTitle = g.__wrapN>0 ? ` title="表盘原值 ${fmt(g.__rawPump)}，补齐 ${g.__wrapN} 位（+${g.__wrapN}×10⁶L）"` : '';
@@ -795,26 +841,29 @@ function genSheet() {
           const warnCls = g.__warn ? ' cell-warn' : '';
           h += `<td>${fmt(g.H)}</td><td class="pm${warnCls}"${wrapTitle}>${fmtP(PUMP_IN?g.I:null)}${wrapTag2}</td><td class="j${warnCls}">${fmtP(gunJ(g))}</td>`;
           if (gi === 0) {
-            h += `<td class="tankval" rowspan="${ng}">${fmtP(K)}</td>`
-               + `<td class="tankval" rowspan="${ng}"><input class="L" value="${fmt(L)}" placeholder="待识别/填" data-key="${key}" data-k="${K==null?'':K}" oninput="onL(this)"></td>`
-               + `<td class="tankval" id="M-${cssId(key)}" rowspan="${ng}">${(L!=null&&K!=null)?fmt(r2(L-K)):'—'}</td>`;
+            const kTitle = c.adj ? ` title="${esc(c.reason)}"` : '';
+            h += `<td class="tankval${c.adj?' corrected':''}" id="K-${cid}" rowspan="${ng}"${kTitle}>${fmtP(c.K)}${adjTag}</td>`
+               + `<td class="tankval" rowspan="${ng}"><input class="L" value="${fmt(L)}" placeholder="待识别/填" data-key="${key}" data-k="${c.K==null?'':c.K}" oninput="onL(this)"></td>`
+               + `<td class="tankval" id="M-${cid}" rowspan="${ng}">${(L!=null&&c.K!=null)?fmt(r2(L-c.K)):'—'}</td>`;
           }
           h += `</tr>`;
         });
       });
-      // 小计
-      const sd=gts.reduce((a,t)=>a+(t.D||0),0), se=gts.reduce((a,t)=>a+(t.E||0),0);
+      // 小计（用各罐修正后的进列/账面汇总，保持表内自洽）
+      const calcs = gts.map(t => ({t, c: tankCalc(side, t)}));
+      const sd=gts.reduce((a,t)=>a+(t.D||0),0), se=r2(calcs.reduce((a,x)=>a+x.c.Eadj,0));
       const sf=gts.reduce((a,t)=>a+(t.F||0),0);
       const sg=gts.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+(g.G||0),0),0);
       const sj=gts.reduce((a,t)=>a+(t.guns||[]).reduce((x,g)=>x+(gunJ(g)||0),0),0);
-      const sk=r2(sd+se+sf+sg-sj);
+      const sk=r2(calcs.reduce((a,x)=>a+(x.c.K||0),0));
+      const anyAdj = calcs.some(x=>x.c.adj);
       const haveAllL = gts.every(t => LVALUES[`${side}|${t.tank}`]!=null) && PUMP_IN;
       const sl=haveAllL ? r2(gts.reduce((a,t)=>a+LVALUES[`${side}|${t.tank}`],0)) : null;
       // 油品列由上方 rowspan 覆盖；"小计"跨罐号+枪号两列后，直接接期初库存，不能多插空格列
       h += `<tr><td class="sub" colspan="2">小计</td>
-        <td class="sub">${fmt(sd)}</td><td class="sub">${fmt(se)}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
+        <td class="sub">${fmt(sd)}</td><td class="sub" id="subE-${si}_${oi}"${anyAdj?' title="进货列已按日报结账口径剔除盘后入库"':''}>${fmt(se)}${anyAdj?' <span class="adj-flag">校</span>':''}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
         <td class="sub"></td><td class="sub"></td><td class="sub">${fmtP(PUMP_IN?sj:null)}</td>
-        <td class="sub">${fmtP(PUMP_IN?sk:null)}</td><td class="sub">${fmtP(sl)}</td><td class="sub">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
+        <td class="sub" id="subK-${si}_${oi}">${fmtP(PUMP_IN?sk:null)}</td><td class="sub">${fmtP(sl)}</td><td class="sub" id="subM-${si}_${oi}">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
     }
     h += `<tr class="sign"><td colspan="13"><div class="sign-row">
         <span class="sign-item"><label>盘点人</label><i></i></span>
@@ -830,19 +879,55 @@ function genSheet() {
 }
 function cssId(s) { return s.replace(/[^A-Za-z0-9]/g, '_'); }
 function onL(el) {
-  const key = el.dataset.key, Kraw = el.dataset.k;
+  const key = el.dataset.key;
   const val = el.value.replace(/,/g, '').trim();
   if (!val) { delete LVALUES[key]; }
   else { LVALUES[key] = parseFloat(val) || 0; }
-  const m = document.getElementById('M-' + cssId(key));
+  const ref = TANK_BY_KEY[key];
+  if (!ref) return;
+  const c = tankCalc(ref.side, ref.t), cid = cssId(key);
+  // 进列 / 账面 / 盈亏三格随液位仪实时重算，保持 M=L−K 自洽
+  const eEl = document.getElementById('E-' + cid);
+  if (eEl) {
+    eEl.textContent = fmt(c.Eadj);
+    eEl.title = c.adj ? `日报进货 ${fmt(ref.t.E)} L，已剔除盘后入库 ${fmt(c.afterIn)} L` : '';
+  }
+  const kEl = document.getElementById('K-' + cid);
+  if (kEl) {
+    kEl.innerHTML = fmtP(c.K) + (c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">校</span>` : '');
+    kEl.className = 'tankval' + (c.adj ? ' corrected' : '');
+    kEl.title = c.adj ? c.reason : '';
+  }
+  const m = document.getElementById('M-' + cid);
   if (m) {
-    if (Kraw === '' || !isFinite(Number(Kraw)) || LVALUES[key] == null) {
+    if (c.K == null || LVALUES[key] == null) {
       m.textContent = '—'; m.className = 'tankval';
     } else {
-      const v = r2(LVALUES[key] - Number(Kraw)); m.textContent = fmt(v);
+      const v = r2(LVALUES[key] - c.K); m.textContent = fmt(v);
       m.className = 'tankval' + (v < 0 ? ' neg' : '');
     }
   }
+  refreshSubtotal(ref.side);
+}
+// 手填后同步该侧各油品小计，避免小计与本罐修正值脱节
+function refreshSubtotal(side) {
+  if (!DATA) return;
+  const sideKeys = Object.keys(DATA.sides), si = sideKeys.indexOf(side);
+  const groups = {}; tanksOf(side).forEach(t => (groups[t.oil] = groups[t.oil] || []).push(t));
+  OIL_ORDER.filter(o => groups[o]).forEach((oil, oi) => {
+    const gts = groups[oil], calcs = gts.map(t => ({t, c: tankCalc(side, t)}));
+    const se = r2(calcs.reduce((a,x)=>a+x.c.Eadj,0));
+    const sk = r2(calcs.reduce((a,x)=>a+(x.c.K||0),0));
+    const anyAdj = calcs.some(x=>x.c.adj);
+    const haveAllL = gts.every(t => LVALUES[`${side}|${t.tank}`]!=null) && PUMP_IN;
+    const sl = haveAllL ? r2(gts.reduce((a,t)=>a+LVALUES[`${side}|${t.tank}`],0)) : null;
+    const eEl = document.getElementById(`subE-${si}_${oi}`);
+    const kEl = document.getElementById(`subK-${si}_${oi}`);
+    const mEl = document.getElementById(`subM-${si}_${oi}`);
+    if (eEl) { eEl.innerHTML = fmt(se) + (anyAdj?' <span class="adj-flag">校</span>':''); eEl.title = anyAdj?'进货列已按日报结账口径剔除盘后入库':''; }
+    if (kEl) kEl.textContent = PUMP_IN ? fmtP(sk) : '—';
+    if (mEl) mEl.textContent = (sl!=null&&PUMP_IN) ? fmt(r2(sl-sk)) : '—';
+  });
 }
 
 /* ---------- 启动 ---------- */
