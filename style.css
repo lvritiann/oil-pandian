@@ -342,8 +342,20 @@ table.tree tr.enter{animation:rowin .3s var(--spring) both}
 /* 入库时点修正：账面/进列按日报结账口径剔除盘后入库，用角标与淡色高亮提示 */
 .adj-flag{display:inline-block;font-family:var(--mono);font-size:9px;line-height:1;color:#fff;background:#E8912A;
   border-radius:3px;padding:2px 4px;margin-left:4px;vertical-align:1px;cursor:help}
+.adj-flag.manual{background:#0A8C6B}
 table.ptable td.tankval.corrected{background:rgba(232,145,42,.10);box-shadow:inset 2px 0 0 #E8912A}
 @media print{ .adj-flag{-webkit-print-color-adjust:exact;print-color-adjust:exact} table.ptable td.tankval.corrected{-webkit-print-color-adjust:exact;print-color-adjust:exact} }
+/* 入库核对工具条：多轮逐笔剔除当天入库，仅操作用，不进打印 */
+.inbound-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:0 0 12px;padding:10px 14px;
+  border:1px solid rgba(10,75,140,.35);border-radius:10px;background:rgba(10,75,140,.07)}
+.inbound-bar .ib-title{font-size:13px;font-weight:700;color:var(--text)}
+.inbound-bar .ib-sub{font-size:11px;font-weight:400;color:var(--muted);margin-left:6px}
+.inbound-bar .ib-stat{font-size:12px;color:var(--text-mid)}
+.inbound-bar .ib-stat b{font-family:var(--mono);color:var(--gold-bright)}
+.inbound-bar .ib-btns{display:flex;gap:8px;flex-wrap:wrap}
+.inbound-bar .ib-next{font-size:11.5px;color:var(--muted);margin-left:auto}
+.inbound-bar .ib-next b{color:var(--gold-bright)}
+.inbound-bar .btn-sm{padding:6px 12px;font-size:12px}
 .fr-head{font-size:13px;color:var(--text);margin-bottom:10px}
 .fr-head b{font-family:var(--mono);color:var(--gold)}
 .fr-row{display:flex;justify-content:space-between;padding:7px 0;border-top:1px dashed var(--line-soft);font-size:13px}
@@ -453,7 +465,7 @@ table.ptable tr.sign td{border-top:2px solid var(--gold-deep);text-align:left;he
   /* 只打印盘点表：隐藏抽盘表以外的所有内容（display:none 不占位，杜绝尾部空白页）。
      注意 #cardStep4 嵌在 div.page 内，不能整块隐藏 .page，须逐项隐藏其余分支。 */
   header.topbar,.advanced,#cardStep1,#cardStep2,#cardStep3,
-  #cardStep4 .card-head,#cardStep4 .head-actions{display:none!important}
+  #cardStep4 .card-head,#cardStep4 .head-actions,#inboundBar{display:none!important}
   .page{display:block!important;margin:0!important;padding:0!important;width:100%!important;
     max-width:none!important;position:static!important}
   #cardStep4{display:block!important;position:static!important;margin:0!important;padding:0!important;
