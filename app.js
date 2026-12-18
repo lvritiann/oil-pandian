@@ -1134,9 +1134,75 @@ function refreshSubtotal(side) {
   });
 }
 
+/* ---------- 快照模式：?snap=nansha-20261217 打开即呈现填好的抽盘表 ----------
+   用途：把某次盘点的原始输入（流水末笔泵码/液位仪读数/盘点时刻）固化成 data/snap_*.json，
+   打开专用链接即自动选站→注入泵码(走既有倒挂补齐)→落液位仪→四数重算→盘后入库对齐，
+   直接得到可打印的抽盘表。不改变正常手动流程；无 snap 参数时行为与原来完全一致。 */
+async function loadSnapshot(code) {
+  const msg = $('fetchMsg');
+  try {
+    const r = await fetch('data/snap_' + code + '.json', {signal: AbortSignal.timeout(8000)});
+    if (!r.ok) throw new Error('快照文件不存在 HTTP ' + r.status);
+    const snap = await r.json();
+    if (!STATIC) { const q = await fetch(DATA_URL); STATIC = await q.json(); }
+    const station = snap.station;
+    if (!STATIC.stations[station]) throw new Error('数据包无此站：' + station);
+    const sel = $('station');
+    sel.value = station; sel.dispatchEvent(new Event('change'));
+    // 载入该站数据（走正常读取链路，保证 meta/sides 完整）
+    if (API) { /* 快照模式固定用数据包，避免实时 API 覆盖 */ API = ''; }
+    await fetchData();
+    if (!DATA) throw new Error('站点数据读取失败');
+
+    // 1) 注入全局盘点时刻（各区拍照时刻不同，锚点取快照设定）
+    AUDIT_TIME = snap.audit_time || '';
+    FLOW_TIME = AUDIT_TIME;
+    const atEl = $('auditTime'); if (atEl) atEl.value = AUDIT_TIME;
+
+    // 2) 注入流水末笔泵码 → 复用页面既有的 FLOW_PUMPS + 倒挂补齐逻辑
+    FLOW_PUMPS = {}; FLOW_SALE_SUMS = {};
+    Object.keys(snap.pumps || {}).forEach(k => FLOW_PUMPS[k] = snap.pumps[k]);
+    FLOW_CUT_TIME = AUDIT_TIME;
+    applyPumpsToData(station);   // 内部完成倒挂补齐、PUMP_IN=true、renderDash/renderTree/genSheet
+    // 3) 落液位仪读数
+    LVALUES = {};
+    Object.keys(snap.L || {}).forEach(k => LVALUES[k] = snap.L[k]);
+    STATION_DRAFT[station] = {
+      L: JSON.parse(JSON.stringify(LVALUES)),
+      EX: Array.from(IN_EXCLUDES),
+      AT: AUDIT_TIME
+    };
+    // 4) 重绘：仪表盘/树/抽盘表/健康条 + 跳到抽盘表
+    PUMP_IN = true;
+    showDataNote(DATA.meta || {});
+    renderDash(); renderTree(); genSheet();
+    renderInboundBar();
+    if (msg) { msg.className = 'fetch-msg'; msg.textContent = '✅ 已载入快照「' + (snap.title || code) + '」— 抽盘表已填好，可直接打印'; }
+    // 顶部提示条
+    const banner = $('snapBanner');
+    if (banner) {
+      banner.style.display = 'block';
+      banner.innerHTML = '📌 快照模式：<b>' + esc(snap.title || code) + '</b>　·　盘点时刻 ' + esc(AUDIT_TIME)
+        + '　·　损益以日报结账口径对齐（' + fmt(snap.expected_loss) + ' L）'
+        + '　<a href="' + location.pathname + '" style="color:#3ECF8E;margin-left:10px">退出快照，回到正常操作 →</a>';
+    }
+    document.title = (snap.title || code) + ' · 成品油抽盘工作台';
+    window.__sheetScroll = false;
+    setTimeout(() => { const a = $('sheetArea'); if (a) a.scrollIntoView({behavior: 'smooth', block: 'start'}); }, 250);
+  } catch (e) {
+    if (msg) { msg.className = 'fetch-msg err'; msg.textContent = '⚠ 快照载入失败：' + (e.message || e); }
+    console.error(e);
+  }
+}
+
 /* ---------- 启动 ---------- */
 initRecogUrl();
 initSidePicker();
 initAuditTime();
 API = $('apiBase').value.trim();
-ping();
+const _snapCode = new URLSearchParams(location.search).get('snap');
+if (_snapCode) {
+  ping().then(() => loadSnapshot(_snapCode));
+} else {
+  ping();
+}
