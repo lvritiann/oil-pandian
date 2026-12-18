@@ -5,6 +5,14 @@ const fmt = x => (x == null || isNaN(x)) ? '' : Number(x).toLocaleString('zh-CN'
 const fmtP = x => (x == null || isNaN(x)) ? '—' : fmt(x);   // 期末待定显示破折号（不冒充 0）
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const OIL_ORDER = ['0#', '92#', '95#'];
+// 分区显示名：把"东（北）/西（南）"统一合并成带斜杠的"东/北""西/南"。
+// 南沙这类南北向站写成"东区/西区"不合适，用斜杠同时保留两个方位叫法。
+function zoneLabel(side) {
+  const s = String(side || '');
+  if (s.includes('西') || s.includes('南')) return '西/南';
+  if (s.includes('东') || s.includes('北')) return '东/北';
+  return s;
+}
 let PUMP_IN = false;   // 是否已导入流水（期末泵码已定）；读取阶段 false，期末数据一律留空
 let AUDIT_TIME = '';   // 全局统一盘点时刻（normTime 格式，精确到秒）；流水与液位仪共用锚点，全站通用
 let RAW_FLOW = null;   // 缓存原始流水 {kind:'xlsx',wb} / {kind:'json',j}，供改时刻后自动重取
@@ -234,7 +242,7 @@ function renderTree() {
   let h = '';
   sides.forEach(side => {
     const tanks = tanksOf(side);
-    const zi = side.includes('西') || side.includes('南') ? '西（南）区' : '东（北）区';
+    const zi = zoneLabel(side) + '区';
     const sk = r2(tanks.reduce((a,t)=>a+(tankK(t)||0),0));
     const ng = tanks.reduce((a,t)=>a+(t.guns||[]).length,0);
     h += `<div class="zone-block"><div class="zone-title"><span>${esc(zi)}</span><span class="zone-sum">${tanks.length} 罐 · ${ng} 枪 · 账面 ${fmtP(PUMP_IN?sk:null)} L</span></div>`;
@@ -641,7 +649,10 @@ setupDrop('photoDrop', 'photoFile', handlePhotoFiles, '请拖入液位仪照片�
 
 /* ---------- AI 识别液位仪读数（腾讯云函数 VLM，key 在云函数环境变量） ---------- */
 let PHOTOS = [];            // {name, dataUrl(完整data URL), side}
-let RECOG = [];             // [{tank, liters}]
+// RECOG 项：{tank, liters, side, target}  target = "side|罐号" 精确落表目标。
+// 南沙这类站液位仪罐号南北区重复(都叫1#/2#/3#/4#)，光靠识别的罐号数字无法区分
+// 北区1#罐 与 南区1#罐、以及北区3#/4#罐，故提供"目标罐"下拉让操作者逐条指定。
+let RECOG = [];             // [{tank, liters, side, target}]
 /* 罐号归一化：只取数字。模型常返回 "SOUTH TANK 1" / "北1#罐" 这类写法 */
 const tankNum = s => { const m = String(s || '').match(/\d+/); return m ? m[0] : ''; };
 const tankKey = tankNum;
@@ -650,6 +661,63 @@ function recogSide(s) {
   if (/south|west|南|西/.test(x)) return '西（南）';
   if (/north|east|北|东/.test(x)) return '东（北）';
   return '';
+}
+// 全部实际罐（带 side/油品）
+function allTanks() {
+  const out = [];
+  if (!DATA) return out;
+  for (const side of Object.keys(DATA.sides)) for (const t of tanksOf(side)) out.push({side, t, key: `${side}|${t.tank}`});
+  return out;
+}
+function isNansha() {
+  const m = (DATA && DATA.meta) || {};
+  return /南沙/.test(String(m.station_name || m.station || ''));
+}
+// 是否需要操作者手动指定"目标罐"——只对【南沙 + 东（北）站】生效。
+// 原因：南沙北站液位仪把罐标成 1/2/3/4，但南北区罐号重复（都有1#/2#），
+// 且 3#/4# 无法从液位仪读数区分，必须由操作者按实际罐位逐条选准。
+// 其他站、南沙南区仍走原来的"方向+罐号"自动落表，不打扰操作者。
+function needManualTarget(rec) {
+  if (!isNansha()) return false;
+  const side = rec.side || recogSide(rec.tank);
+  return side === '东（北）';
+}
+// 目标罐候选：南沙北站按"一二相连、三四相连"限定为二选一；
+// 液位仪标"1号"→北区1#罐/2#罐，标"2号"→北区3#罐/4#罐。其余按方向匹配。
+function targetCandidates(rec) {
+  const all = allTanks();
+  if (needManualTarget(rec)) {
+    const north = all.filter(x => x.side === '东（北）');
+    const num = tankNum(rec.tank);
+    if (num === '1') return north.filter(x => ['1#罐', '2#罐'].includes(x.t.tank));
+    if (num === '2') return north.filter(x => ['3#罐', '4#罐'].includes(x.t.tank));
+    return north;   // 罐号读不出时显示全部4罐
+  }
+  const side = rec.side || recogSide(rec.tank);
+  return side ? all.filter(x => x.side === side) : all;
+}
+function guessTarget(rec) {
+  const cand = targetCandidates(rec);
+  if (!cand.length) return '';
+  // 北站：先按识别出的油品匹配（"1号"的两条分别是0#/95#，油品能区分1#与3#罐），
+  // 同油品再按罐号数字；仍无法区分时取第一个并高亮提示操作者核对。
+  const oil = String(rec.oil || '').replace(/\s/g, '');
+  if (needManualTarget(rec) && oil) {
+    const byOil = cand.filter(x => x.t.oil === oil);
+    if (byOil.length === 1) return byOil[0].key;
+    if (byOil.length > 1) {
+      const num = tankNum(rec.tank);
+      const byOilNum = byOil.filter(x => tankNum(x.t.tank) === num);
+      if (byOilNum.length) return byOilNum[0].key;
+      return byOil[0].key;
+    }
+  }
+  const num = tankNum(rec.tank);
+  if (num) { const byNum = cand.filter(x => tankNum(x.t.tank) === num); if (byNum.length) return byNum[0].key; }
+  return cand[0].key;
+}
+function targetAmbiguous(rec) {
+  return needManualTarget(rec) && targetCandidates(rec).length > 1;
 }
 const RECOG_KEY = 'pandian_recog_url';
 // 内置默认识别服务（腾讯云函数 URL，非密钥；key 只在云函数环境变量里）
@@ -688,7 +756,11 @@ async function aiRecog() {
       const j = await r.json();
       if (j.error) throw new Error(j.error);
       // 每张照片的方向标签随识别结果一起带走，填入时按此精确分流
-      (j.tanks || []).forEach(t => RECOG.push({...t, side: p.side || ''}));
+      (j.tanks || []).forEach(t => {
+        const rec = {...t, side: p.side || ''};
+        rec.target = guessTarget(rec);   // 默认猜测；操作者可在识别结果区逐条精确改目标罐
+        RECOG.push(rec);
+      });
       // 云函数拦截的"标准体积"罐：记下来，末尾提醒用户改用正确字段的照片
       if (j.rejected && j.rejected.length) (window.__rejected || (window.__rejected = [])).push(...j.rejected);
       // 云函数双通道：主通道挂了自动切智谱，只在真的切换时给用户一句提示
@@ -729,58 +801,83 @@ async function aiRecog() {
 function renderRecog() {
   const rows = $('recogRows');
   if (!RECOG.length) { rows.innerHTML = '<div style="color:var(--bad);font-size:11.5px">模型未识别到罐读数，请换更清晰的照片或手动填 L。</div>'; return; }
-  const cur = DATA ? new Set([...tanksOfSideAll()].map(t => tankKey(t.tank))) : null;
-  rows.innerHTML = RECOG.map((t, i) => {
-    const hit = !cur || cur.has(tankKey(t.tank));
+  const hasManual = RECOG.some(needManualTarget);
+  const head = hasManual
+    ? `<div class="recog-hint">检测到<b>南沙北站</b>：液位仪面板上标"1号"的两条读数对应北区 <b>1#罐(0#)</b> 与 <b>2#罐(92#)</b>，标"2号"的两条对应 <b>3#罐(95#)</b> 与 <b>4#罐(0#)</b>（一二相连、三四相连）。单靠读数分不出同组两个罐，请为每条读数<b>指定目标罐</b>。此项仅对南沙北站生效，南区及其他站自动落表。</div>`
+    : '';
+  rows.innerHTML = head + RECOG.map((t, i) => {
+    const manual = needManualTarget(t);
+    if (manual && !t.target) t.target = guessTarget(t);
     const sd = t.side || '';
     const sdLabel = sd === '东（北）' ? '东/北' : sd === '西（南）' ? '西/南' : '未标';
     const sdCls = sd === '东（北）' ? 'east' : sd === '西（南）' ? 'west' : 'none';
     const field = t.field ? `<span class="recog-field" title="AI 实际取值的字段名">${esc(t.field)}</span>` : '';
-    return `<div class="recog-row">
+    // 南沙北站：给每条读数加"目标罐"下拉（候选=北区4罐，精确到 区|罐号）
+    let targetSel = '';
+    if (manual) {
+      const cand = targetCandidates(t);
+      const opts = cand.map(x => `<option value="${esc(x.key)}"${x.key === t.target ? ' selected' : ''}>${esc(x.t.oil + ' · ' + x.t.tank)}</option>`).join('');
+      targetSel = `<select class="recog-target ambig" data-i="${i}" title="选择这条读数落到北区哪个罐" onchange="RECOG[${i}].target=this.value;renderRecogKeep(this)">${opts}</select>`;
+    }
+    return `<div class="recog-row${manual ? ' recog-row-map' : ''}">
       <button type="button" class="recog-side ${sdCls}" data-i="${i}" title="点击切换该罐方向">${sdLabel}</button>
-      <span class="rt">${esc(t.tank)}${field}${hit ? '' : ' <span class="miss">未匹配本站罐号，请核对</span>'}</span>
+      <span class="rt">${esc(t.tank)}${field}</span>
+      ${targetSel}
       <input value="${t.liters}" data-i="${i}" oninput="RECOG[${i}].liters=parseFloat(this.value)||0"></div>`;
   }).join('');
   rows.querySelectorAll('.recog-side').forEach(b => {
     b.onclick = () => {
-      const t = RECOG[Number(b.dataset.i)];
+      const i = Number(b.dataset.i), t = RECOG[i];
       t.side = t.side === '东（北）' ? '西（南）' : '东（北）';
+      t.target = guessTarget(t);   // 方向变了重算默认目标，操作者仍可再改
       renderRecog();
     };
   });
 }
+// 下拉选择后重绘但保留焦点（renderRecog 会整体替换 DOM）
+function renderRecogKeep(sel) { const i = sel.dataset.i; renderRecog(); const n = document.querySelector(`.recog-target[data-i="${i}"]`); if (n) n.focus(); }
 function* tanksOfSideAll() { if (DATA) for (const s of Object.keys(DATA.sides)) yield* tanksOf(s); }
 $('btnRecog').addEventListener('click', aiRecog);
 $('btnApplyL').addEventListener('click', () => {
   if (!DATA) { alert('请先导入站点数据'); return; }
-  let applied = 0;
-  // 分流优先级：①照片/结果标记的方向（最可靠）→ ②识别罐号里的方位词 → ③无方向才填两侧
-  const bySide = { '西（南）': {}, '东（北）': {} }, byNoSide = {};
-  let tagged = 0, guessed = 0;
-  RECOG.forEach(t => {
-    const num = tankNum(t.tank); if (!num) return;
-    const side = t.side || recogSide(t.tank);
-    if (side) {
-      bySide[side][num] = t.liters;
-      if (t.side) tagged++; else guessed++;
-    } else byNoSide[num] = t.liters;
-  });
-  for (const side of Object.keys(DATA.sides)) {
-    for (const t of tanksOf(side)) {
+  let applied = 0, byTarget = 0, skipped = 0;
+  const validKeys = new Set(allTanks().map(x => x.key));
+  if (isNansha()) {
+    // ===== 南沙专属：北区按操作者指定的"目标罐"精确落表；南区按方向+罐号自动落 =====
+    RECOG.forEach(t => {
+      if (needManualTarget(t)) {
+        // 北站：只用操作者选的目标罐，绝不按罐号数字猜（1#/3#、2#/4# 会错配）
+        if (t.target && validKeys.has(t.target)) { LVALUES[t.target] = t.liters; applied++; byTarget++; }
+        else skipped++;
+      } else {
+        // 南区：按罐号数字落表（南区 1#/2# 各一个，无歧义）
+        const num = tankNum(t.tank);
+        const hit = tanksOf('西（南）').find(x => tankNum(x.t.tank) === num);
+        if (hit) { LVALUES[`西（南）|${hit.tank}`] = t.liters; applied++; }
+      }
+    });
+  } else {
+    // ===== 其他站：完全沿用原来的"方向+罐号"自动落表 =====
+    const bySide = { '西（南）': {}, '东（北）': {} }, byNoSide = {};
+    RECOG.forEach(t => {
+      const num = tankNum(t.tank); if (!num) return;
+      const side = t.side || recogSide(t.tank);
+      if (side) bySide[side][num] = t.liters; else byNoSide[num] = t.liters;
+    });
+    for (const side of Object.keys(DATA.sides)) for (const t of tanksOf(side)) {
       const num = tankNum(t.tank);
-      const v = bySide[side][num] != null ? bySide[side][num] : byNoSide[num];
+      const v = bySide[side] && bySide[side][num] != null ? bySide[side][num] : byNoSide[num];
       if (v != null) { LVALUES[`${side}|${t.tank}`] = v; applied++; }
     }
   }
-  if (!applied) { alert('识别罐号与本站罐号无一匹配，请核对'); return; }
+  if (!applied) { alert('识别罐号与本站罐号无一匹配，请核对目标罐'); return; }
   $('recogResult').style.display = 'none';
-  if ($('sheetArea').style.display !== 'none') genSheet(); else genSheet();
+  genSheet();
   const ok = $('fetchMsg');
-  const anyNoSide = Object.keys(byNoSide).length > 0;
-  ok.className = 'fetch-msg ' + (guessed || anyNoSide ? 'err' : 'ok');
-  ok.textContent = `✅ 已填入 ${applied} 个罐的期末库存：按照片方向精确定位 ${tagged} 个`
-    + (guessed ? `，靠罐号文字推断 ${guessed} 个（请核对方向）` : '')
-    + (anyNoSide ? `；另有 ${Object.keys(byNoSide).length} 个罐号无方向，已填两侧，请人工核对` : '')
+  ok.className = 'fetch-msg ' + (skipped ? 'err' : 'ok');
+  ok.textContent = `✅ 已填入 ${applied} 个罐的期末库存`
+    + (byTarget ? `（南沙北站按指定目标罐精确落表 ${byTarget} 个）` : '')
+    + (skipped ? `；${skipped} 条北站读数未选目标罐，请选准后重新填入` : '')
     + `。M 盈亏已重算。`;
 });
 async function loadUploads() {
@@ -799,7 +896,7 @@ function genSheet() {
   const sideKeys = Object.keys(DATA.sides);
   for (let si = 0; si < sideKeys.length; si++) {
     const side = sideKeys[si];
-    const zi = side.includes('西') || side.includes('南') ? '西' : '东';
+    const zi = zoneLabel(side);
     const m = DATA.meta, st = m.station_name || m.station || '';
     const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
     const effTime = AUDIT_TIME || FLOW_TIME;
