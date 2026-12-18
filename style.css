@@ -460,8 +460,15 @@ table.ptable tr.sign td{border-top:2px solid var(--gold-deep);text-align:left;he
 }
 
 /* ---------- 打印：只出抽盘表（白底正式表单） ---------- */
+/* 快照模式提示条（?snap=... 打开时出现；打印时隐藏，不占打印版面） */
+.snap-banner{margin:0 0 16px;padding:12px 18px;border-radius:10px;font-size:13px;line-height:1.7;
+  background:linear-gradient(90deg,rgba(10,75,140,.14),rgba(62,207,142,.12));
+  border:1px solid rgba(10,75,140,.35);color:#0F2744}
+.snap-banner b{color:#0A4B8C}
+
 @media print{
   @page{size:A4 landscape;margin:5mm}
+  #snapBanner{display:none!important}
   /* 只打印盘点表：隐藏抽盘表以外的所有内容（display:none 不占位，杜绝尾部空白页）。
      注意 #cardStep4 嵌在 div.page 内，不能整块隐藏 .page，须逐项隐藏其余分支。 */
   header.topbar,.advanced,#cardStep1,#cardStep2,#cardStep3,
