@@ -738,7 +738,9 @@ function needManualTarget(rec) {
   return side === '东（北）';
 }
 // 目标罐候选：南沙北站按"一二相连、三四相连"限定为二选一；
-// 液位仪标"1号"→北区1#罐/2#罐，标"2号"→北区3#罐/4#罐。其余按方向匹配。
+// 液位仪标"1号"→北区1#罐/2#罐，标"2号"→北区3#罐/4#罐。
+// 其余读数（南沙南区、所有其他站）：全部罐可选，本方向的罐排前面，
+// 允许跨区纠正——照片方向标错时也能在下拉里选到正确的南/西站罐。
 function targetCandidates(rec) {
   const all = allTanks();
   if (needManualTarget(rec)) {
@@ -749,7 +751,8 @@ function targetCandidates(rec) {
     return north;   // 罐号读不出时显示全部4罐
   }
   const side = rec.side || recogSide(rec.tank);
-  return side ? all.filter(x => x.side === side) : all;
+  if (!side) return all;
+  return all.slice().sort((a, b) => (a.side === side ? 0 : 1) - (b.side === side ? 0 : 1));
 }
 // 油品字符串归一化：把 "0#柴油"/"0号柴油"/"0 #"/"#0" 都归一成 "0"，
 // 避免 AI 返回的中文油品与数据包里的 "0#/92#/95#" 对不上。
@@ -776,31 +779,29 @@ function guessTarget(rec) {
   }
   const num = tankNum(rec.tank);
   if (num) { const byNum = cand.filter(x => tankNum(x.t.tank) === num); if (byNum.length) return byNum[0].key; }
-  return cand[0].key;
+  // 非北站：先按油品定位（南/西站常按油品分罐，罐号读不准时油品更可靠），
+  // 再按罐号数字。cand 已把本方向罐排前，默认优先落到照片标注的一侧。
+  if (oil) { const byOil = cand.filter(x => oilNorm(x.t.oil) === oil); if (byOil.length === 1) return byOil[0].key; }
+  return cand.length ? cand[0].key : '';
 }
 // 同批识别读数目标罐唯一化：AI 读出的罐号/油品常与数据包对不上，逐条 guessTarget
 // 会把多条撞到同一个 key，落表时 LVALUES 被反复覆盖，最终只剩 1 个罐有值。
 // 按液位仪标注分组（标"1号"→1#/2#，标"2号"→3#/4#），组内油品优先、再按未占用
 // 顺序分配，保证同批读数落到互不相同的罐；操作者仍可在下拉里改成实际罐位。
 function assignTargets() {
-  if (!isNansha()) return;
-  const north = RECOG.filter(r => needManualTarget(r));
-  if (!north.length) return;
+  if (!RECOG.length) return;
   const used = new Set();
-  const all = allTanks().filter(x => x.side === '东（北）');
-  const poolOf = r => {
-    const num = tankNum(r.tank);
-    if (num === '1') return all.filter(x => ['1#罐', '2#罐'].includes(x.t.tank));
-    if (num === '2') return all.filter(x => ['3#罐', '4#罐'].includes(x.t.tank));
-    return all;
-  };
-  const rank = n => (n === '1' ? 0 : n === '2' ? 1 : 2);
-  const ordered = north.slice().sort((a, b) => rank(tankNum(a.tank)) - rank(tankNum(b.tank)));
+  // 北站读数优先分配（二选一池较小，先占避免被南站/其他读数挤占）
+  const ordered = RECOG.slice().sort((a, b) => (needManualTarget(b) ? 1 : 0) - (needManualTarget(a) ? 1 : 0));
   ordered.forEach(r => {
-    const pool = poolOf(r), oil = oilNorm(r.oil);
-    const pick = (oil && pool.find(x => !used.has(x.key) && oilNorm(x.t.oil) === oil))
+    const pool = targetCandidates(r), oil = oilNorm(r.oil), num = tankNum(r.tank);
+    // 已在别处手工指定且未被占用的目标，优先保留用户的选值
+    const keep = r.target && pool.find(x => x.key === r.target && !used.has(x.key));
+    const pick = keep
+      || (oil && pool.find(x => !used.has(x.key) && oilNorm(x.t.oil) === oil))
+      || (num && pool.find(x => !used.has(x.key) && tankNum(x.t.tank) === num))
       || pool.find(x => !used.has(x.key))
-      || pool.find(x => x.key === r.target)
+      || (oil && pool.find(x => oilNorm(x.t.oil) === oil))
       || pool[0];
     if (pick) { r.target = pick.key; used.add(pick.key); }
   });
@@ -894,23 +895,19 @@ function renderRecog() {
   const rows = $('recogRows');
   if (!RECOG.length) { rows.innerHTML = '<div style="color:var(--bad);font-size:11.5px">模型未识别到罐读数，请换更清晰的照片或手动填 L。</div>'; return; }
   const hasManual = RECOG.some(needManualTarget);
-  const head = hasManual
-    ? `<div class="recog-hint">检测到<b>南沙北站</b>：液位仪面板上标"1号"的两条读数对应北区 <b>1#罐(0#)</b> 与 <b>2#罐(92#)</b>，标"2号"的两条对应 <b>3#罐(95#)</b> 与 <b>4#罐(0#)</b>（一二相连、三四相连）。单靠读数分不出同组两个罐，请为每条读数<b>指定目标罐</b>。此项仅对南沙北站生效，南区及其他站自动落表。</div>`
-    : '';
+  let head = `<div class="recog-hint">每条读数都已自动匹配一个<b>目标罐</b>，请核对下拉；如方向标错或匹配不对，直接在下拉里改到正确的罐（可跨区选）。填完点"确认填入"即可落表。</div>`;
+  if (hasManual) head += `<div class="recog-hint warn">南沙北站：面板标"1号"的两条对应北区 <b>1#罐(0#)</b>/<b>2#罐(92#)</b>，标"2号"的两条对应 <b>3#罐(95#)</b>/<b>4#罐(0#)</b>（一二相连、三四相连）。单靠读数分不出同组两个罐，请逐条选准。</div>`;
   rows.innerHTML = head + RECOG.map((t, i) => {
     const manual = needManualTarget(t);
-    if (manual && !t.target) t.target = guessTarget(t);
+    if (!t.target) t.target = guessTarget(t);
     const sd = t.side || '';
     const sdLabel = sd === '东（北）' ? '东/北' : sd === '西（南）' ? '西/南' : '未标';
     const sdCls = sd === '东（北）' ? 'east' : sd === '西（南）' ? 'west' : 'none';
     const field = t.field ? `<span class="recog-field" title="AI 实际取值的字段名">${esc(t.field)}</span>` : '';
-    // 南沙北站：给每条读数加"目标罐"下拉（候选=北区4罐，精确到 区|罐号）
-    let targetSel = '';
-    if (manual) {
-      const cand = targetCandidates(t);
-      const opts = cand.map(x => `<option value="${esc(x.key)}"${x.key === t.target ? ' selected' : ''}>${esc(x.t.oil + ' · ' + x.t.tank)}</option>`).join('');
-      targetSel = `<select class="recog-target ambig" data-i="${i}" title="选择这条读数落到北区哪个罐" onchange="RECOG[${i}].target=this.value;renderRecogKeep(this)">${opts}</select>`;
-    }
+    // 所有读数都给"目标罐"下拉：北站高亮二选一，其余可跨区选（解决南/西站方向标错写不进）
+    const cand = targetCandidates(t);
+    const opts = cand.map(x => `<option value="${esc(x.key)}"${x.key === t.target ? ' selected' : ''}>${esc(x.side === '东（北）' ? '东/北' : '西/南')} · ${esc(x.t.oil + ' · ' + x.t.tank)}</option>`).join('');
+    const targetSel = `<select class="recog-target${manual ? ' ambig' : ''}" data-i="${i}" title="选择这条读数落到哪个罐（可跨区）" onchange="RECOG[${i}].target=this.value;renderRecogKeep(this)">${opts}</select>`;
     return `<div class="recog-row${manual ? ' recog-row-map' : ''}">
       <button type="button" class="recog-side ${sdCls}" data-i="${i}" title="点击切换该罐方向">${sdLabel}</button>
       <span class="rt">${esc(t.tank)}${field}</span>
@@ -932,44 +929,22 @@ function* tanksOfSideAll() { if (DATA) for (const s of Object.keys(DATA.sides)) 
 $('btnRecog').addEventListener('click', aiRecog);
 $('btnApplyL').addEventListener('click', () => {
   if (!DATA) { alert('请先导入站点数据'); return; }
-  let applied = 0, byTarget = 0, skipped = 0;
+  let applied = 0, skipped = 0;
   const validKeys = new Set(allTanks().map(x => x.key));
-  if (isNansha()) {
-    // ===== 南沙专属：北区按操作者指定的"目标罐"精确落表；南区按方向+罐号自动落 =====
-    RECOG.forEach(t => {
-      if (needManualTarget(t)) {
-        // 北站：只用操作者选的目标罐，绝不按罐号数字猜（1#/3#、2#/4# 会错配）
-        if (t.target && validKeys.has(t.target)) { LVALUES[t.target] = t.liters; applied++; byTarget++; }
-        else skipped++;
-      } else {
-        // 南区：按罐号数字落表（南区 1#/2# 各一个，无歧义）
-        const num = tankNum(t.tank);
-        const hit = tanksOf('西（南）').find(x => tankNum(x.t.tank) === num);
-        if (hit) { LVALUES[`西（南）|${hit.tank}`] = t.liters; applied++; }
-      }
-    });
-  } else {
-    // ===== 其他站：完全沿用原来的"方向+罐号"自动落表 =====
-    const bySide = { '西（南）': {}, '东（北）': {} }, byNoSide = {};
-    RECOG.forEach(t => {
-      const num = tankNum(t.tank); if (!num) return;
-      const side = t.side || recogSide(t.tank);
-      if (side) bySide[side][num] = t.liters; else byNoSide[num] = t.liters;
-    });
-    for (const side of Object.keys(DATA.sides)) for (const t of tanksOf(side)) {
-      const num = tankNum(t.tank);
-      const v = bySide[side] && bySide[side][num] != null ? bySide[side][num] : byNoSide[num];
-      if (v != null) { LVALUES[`${side}|${t.tank}`] = v; applied++; }
-    }
-  }
-  if (!applied) { alert('识别罐号与本站罐号无一匹配，请核对目标罐'); return; }
+  // 全站统一：只按每条读数选定的"目标罐"落表（target 精确 = "side|罐号"）。
+  // 不再依赖方向标签+罐号数字猜测——那样南/西站一旦方向标错或罐号读不准就写不进。
+  RECOG.forEach(t => {
+    if (!t.target) t.target = guessTarget(t);   // 兜底：理论上识别后已算好
+    if (t.target && validKeys.has(t.target)) { LVALUES[t.target] = t.liters; applied++; }
+    else skipped++;
+  });
+  if (!applied) { alert('没有可落表的目标罐，请在识别结果里为每条读数选准目标罐'); return; }
   $('recogResult').style.display = 'none';
   genSheet();
   const ok = $('fetchMsg');
   ok.className = 'fetch-msg ' + (skipped ? 'err' : 'ok');
   ok.textContent = `✅ 已填入 ${applied} 个罐的期末库存`
-    + (byTarget ? `（南沙北站按指定目标罐精确落表 ${byTarget} 个）` : '')
-    + (skipped ? `；${skipped} 条北站读数未选目标罐，请选准后重新填入` : '')
+    + (skipped ? `；${skipped} 条读数未选有效目标罐，请选准后重新填入` : '')
     + `。M 盈亏已重算。`;
 });
 async function loadUploads() {
