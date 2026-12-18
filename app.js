@@ -134,6 +134,7 @@ async function fetchData() {
 function afterLoad() {
   EXPANDED.clear();
   LVALUES = {};
+  IN_EXCLUDES.clear();   // 换站/重读：清空入库核对的手动剔除状态
   // 换站 / 重读：清空期末相关状态，回到"只有期初数据"的干净起点
   // 注意：全局盘点时刻 AUDIT_TIME 不清空——它是本次抽盘作业的统一锚点，全站通用
   PUMP_IN = false;
@@ -181,6 +182,10 @@ function tankK(t) {
    - 日报全空(华山 QD/XS=0)不修正，避免把"未填报"当成真实 0。 */
 const FIX_GAP_ABS = 1000;    // 损益分歧 >1000 L 才触发
 const FIX_GAP_PCT = 0.02;    // 且 >账面的 2%
+// 【入库核对 · 多轮剔除】记录被操作者手动剔除"当天入库"的罐 key。
+// 每点一次"剔除一笔入库"剔除一个当天有进货的罐；只有一笔则一次剔完；可反复点。
+// 手动剔除优先于自动修正：剔除后进列=月累计进货−当天进货，账面/损益随之重算。
+let IN_EXCLUDES = new Set();
 function tankCalc(side, t) {
   const key = side + '|' + t.tank;
   let j = 0, gg = 0;
@@ -189,7 +194,19 @@ function tankCalc(side, t) {
   const L = LVALUES[key] != null ? LVALUES[key] : null;
   const c = {K: Kstd, M: (L != null && Kstd != null) ? r2(L - Kstd) : null,
              Kstd, Mstd: null, adj: false, afterIn: 0, Eadj: (t.E || 0), SY: null,
-             E_today: (t.E_today || 0), reason: ''};
+             E_today: (t.E_today || 0), reason: '', manualCut: false, cut: 0};
+  // 【入库核对 · 手动剔除优先】该罐当天入库被操作者点按钮剔除：
+  // 进列 = 月累计进货 − 当天进货；账面 = 期初 + 调整后进列 + 回罐 + 枪出其它 − 销售；
+  // 损益 = 液位仪实盘 L − 调整后账面。不走自动的日报结账口径。
+  if (IN_EXCLUDES.has(key) && (t.E_today || 0) > 0) {
+    const cut = r2(t.E_today);
+    c.cut = cut; c.manualCut = true;
+    c.Eadj = r2((t.E || 0) - cut);
+    c.K = PUMP_IN ? r2((t.D || 0) + c.Eadj + (t.F || 0) + gg - j) : null;
+    c.M = (L != null && c.K != null) ? r2(L - c.K) : null;
+    c.reason = `入库核对：已手动剔除本罐当天入库 ${fmt(cut)} L（从进列扣除，账面与损益同步重算）`;
+    return c;
+  }
   if (!PUMP_IN || L == null || Kstd == null) return c;
   const Mstd = r2(L - Kstd); c.Mstd = Mstd;
   const SY = t.SY, QD = t.QD, XS = t.XS;
@@ -206,6 +223,44 @@ function tankCalc(side, t) {
     ? `当天进货 ${fmt(c.E_today)} L 中有 ${fmt(afterIn)} L 在抽盘时刻后到货，已从进列剔除；按日报结账口径损益 ${fmt(SY)} L（原四数口径 ${fmt(Mstd)} L）`
     : `下午销售未计入抽盘时点泵码（日报结算口径 ${fmt(SY)} L，原四数口径 ${fmt(Mstd)} L）；已按日报结账口径修正`;
   return c;
+}
+/* ---------- 入库核对：多轮逐笔剔除当天入库（全站通用） ----------
+   默认信任系统拉取的当天入库（进列不动）；不确定时点"剔除一笔"，
+   每点一次剔除一个"当天有进货"的罐；只有一笔则一次剔完；可反复点多轮。
+   剔除后进列=月累计进货−当天进货，账面/损益用四数口径同步重算。 */
+function inboundCands() {
+  if (!DATA) return [];
+  const out = [];
+  for (const side of Object.keys(DATA.sides)) for (const t of tanksOf(side)) {
+    const v = r2(t.E_today || 0);
+    if (v > 0) out.push({key: `${side}|${t.tank}`, side, t, label: `${zoneLabel(side)} ${t.tank}（${t.oil}）`, v});
+  }
+  return out;   // 保持抽盘表顺序（西/南→东/北，按表内罐序）
+}
+function renderInboundBar() {
+  const bar = $('inboundBar'); if (!bar) return;
+  const all = inboundCands();
+  if (!all.length) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  const left = all.filter(x => !IN_EXCLUDES.has(x.key));
+  const cutN = all.length - left.length;
+  let h = `<div class="ib-title">🧾 入库核对 <span class="ib-sub">逐笔剔除盘后入库 · 可多轮</span></div>`;
+  h += `<div class="ib-stat">当天有进货 <b>${all.length}</b> 罐 · 已剔除 <b>${cutN}</b> 罐 · 待核 <b>${left.length}</b> 罐</div>`;
+  h += `<div class="ib-btns">`;
+  h += `<button type="button" class="btn btn-sm" id="btnCutOne"${left.length ? '' : ' disabled'}>⊖ 剔除一笔入库</button>`;
+  h += `<button type="button" class="btn btn-sm btn-ghost" id="btnCutAll"${left.length ? '' : ' disabled'}>⊖⊖ 全部剔除</button>`;
+  h += `<button type="button" class="btn btn-sm btn-ghost" id="btnCutReset"${cutN ? '' : ' disabled'}>↺ 恢复</button>`;
+  h += `</div>`;
+  if (left.length) h += `<div class="ib-next">下一笔：<b>${esc(left[0].label)}</b> ${fmt(left[0].v)} L</div>`;
+  bar.innerHTML = h;
+  const b1 = $('btnCutOne'), b2 = $('btnCutAll'), b3 = $('btnCutReset');
+  if (b1) b1.onclick = () => { const c = inboundCands().filter(x => !IN_EXCLUDES.has(x.key)); if (c.length) { IN_EXCLUDES.add(c[0].key); refreshAfterCut(); } };
+  if (b2) b2.onclick = () => { inboundCands().forEach(x => IN_EXCLUDES.add(x.key)); refreshAfterCut(); };
+  if (b3) b3.onclick = () => { IN_EXCLUDES.clear(); refreshAfterCut(); };
+}
+function refreshAfterCut() {
+  genSheet();          // 重算进列/账面/盈亏并重绘抽盘表
+  renderInboundBar();  // 刷新工具条计数（genSheet 不重建工具条）
 }
 function sumAll() {
   let D = 0, E = 0, F = 0, G = 0, J = 0, K = 0, guns = 0, tanks = 0;
@@ -696,14 +751,21 @@ function targetCandidates(rec) {
   const side = rec.side || recogSide(rec.tank);
   return side ? all.filter(x => x.side === side) : all;
 }
+// 油品字符串归一化：把 "0#柴油"/"0号柴油"/"0 #"/"#0" 都归一成 "0"，
+// 避免 AI 返回的中文油品与数据包里的 "0#/92#/95#" 对不上。
+function oilNorm(s) {
+  const x = String(s || '').replace(/\s/g, '');
+  const m = x.match(/(\d+)#?|^#(\d+)/);
+  return m ? (m[1] || m[2]) : x;
+}
 function guessTarget(rec) {
   const cand = targetCandidates(rec);
   if (!cand.length) return '';
-  // 北站：先按识别出的油品匹配（"1号"的两条分别是0#/95#，油品能区分1#与3#罐），
-  // 同油品再按罐号数字；仍无法区分时取第一个并高亮提示操作者核对。
-  const oil = String(rec.oil || '').replace(/\s/g, '');
+  // 北站：先按识别出的油品匹配（标"1号"组=0#/92#，标"2号"组=95#/0#），
+  // 油品做归一化；同油品再按罐号数字；仍无法区分时取第一个并高亮提示操作者核对。
+  const oil = oilNorm(rec.oil);
   if (needManualTarget(rec) && oil) {
-    const byOil = cand.filter(x => x.t.oil === oil);
+    const byOil = cand.filter(x => oilNorm(x.t.oil) === oil);
     if (byOil.length === 1) return byOil[0].key;
     if (byOil.length > 1) {
       const num = tankNum(rec.tank);
@@ -715,6 +777,33 @@ function guessTarget(rec) {
   const num = tankNum(rec.tank);
   if (num) { const byNum = cand.filter(x => tankNum(x.t.tank) === num); if (byNum.length) return byNum[0].key; }
   return cand[0].key;
+}
+// 同批识别读数目标罐唯一化：AI 读出的罐号/油品常与数据包对不上，逐条 guessTarget
+// 会把多条撞到同一个 key，落表时 LVALUES 被反复覆盖，最终只剩 1 个罐有值。
+// 按液位仪标注分组（标"1号"→1#/2#，标"2号"→3#/4#），组内油品优先、再按未占用
+// 顺序分配，保证同批读数落到互不相同的罐；操作者仍可在下拉里改成实际罐位。
+function assignTargets() {
+  if (!isNansha()) return;
+  const north = RECOG.filter(r => needManualTarget(r));
+  if (!north.length) return;
+  const used = new Set();
+  const all = allTanks().filter(x => x.side === '东（北）');
+  const poolOf = r => {
+    const num = tankNum(r.tank);
+    if (num === '1') return all.filter(x => ['1#罐', '2#罐'].includes(x.t.tank));
+    if (num === '2') return all.filter(x => ['3#罐', '4#罐'].includes(x.t.tank));
+    return all;
+  };
+  const rank = n => (n === '1' ? 0 : n === '2' ? 1 : 2);
+  const ordered = north.slice().sort((a, b) => rank(tankNum(a.tank)) - rank(tankNum(b.tank)));
+  ordered.forEach(r => {
+    const pool = poolOf(r), oil = oilNorm(r.oil);
+    const pick = (oil && pool.find(x => !used.has(x.key) && oilNorm(x.t.oil) === oil))
+      || pool.find(x => !used.has(x.key))
+      || pool.find(x => x.key === r.target)
+      || pool[0];
+    if (pick) { r.target = pick.key; used.add(pick.key); }
+  });
 }
 function targetAmbiguous(rec) {
   return needManualTarget(rec) && targetCandidates(rec).length > 1;
@@ -766,6 +855,9 @@ async function aiRecog() {
       // 云函数双通道：主通道挂了自动切智谱，只在真的切换时给用户一句提示
       if (j.provider === 'fallback') window.__providerFallback = true;
     }
+    // 同批读数目标罐唯一化：防止多条读数的目标罐撞到同一个 key 互相覆盖，
+    // 导致识别结果 4 条、抽盘表却只落 1 个罐。必须在 renderRecog 之前跑。
+    assignTargets();
     renderRecog();
     // 液位仪读数归属统一盘点时刻（全站通用锚点）；未设定则提醒
     if (AUDIT_TIME) {
@@ -924,13 +1016,15 @@ function genSheet() {
         const c = tankCalc(side, t), Gt = r2(guns.reduce((a,g)=>a+(g.G||0),0));
         const L = LVALUES[key] != null ? LVALUES[key] : null;   // 期末库存默认空，等识别/手填，不预填账面
         const cid = cssId(key);
-        const adjTag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">校</span>` : '';
+        const adjTag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">校</span>`
+                       : c.manualCut ? `<span class="adj-flag manual" title="${esc(c.reason)}">核</span>` : '';
         guns.forEach((g, gi) => {
           h += `<td class="gun">${esc(g.gun_no)}#</td>`;
           if (gi === 0) {
-            // 进货列：触发修正时显示剔除盘后入库后的进列（title 保留原始进货值）
-            const eTitle = c.adj ? ` title="日报进货 ${fmt(t.E)} L，已剔除盘后入库 ${fmt(c.afterIn)} L"` : '';
-            h += `<td class="tankval" rowspan="${ng}">${fmt(t.D)}</td><td class="tankval" id="E-${cid}" rowspan="${ng}"${eTitle}>${fmt(c.Eadj)}</td>`
+            // 进货列：触发修正/手动剔除时显示调整后进列（title 保留原始进货值）
+            const eTitle = c.manualCut ? ` title="当月进货 ${fmt(t.E)} L，已按入库核对剔除当天进货 ${fmt(c.cut)} L"`
+                          : c.adj ? ` title="日报进货 ${fmt(t.E)} L，已剔除盘后入库 ${fmt(c.afterIn)} L"` : '';
+            h += `<td class="tankval" rowspan="${ng}">${fmt(t.D)}</td><td class="tankval${c.manualCut?' corrected':''}" id="E-${cid}" rowspan="${ng}"${eTitle}>${fmt(c.Eadj)}</td>`
                + `<td class="tankval" rowspan="${ng}">${fmt(t.F||0)}</td><td class="tankval" rowspan="${ng}">${fmt(Gt)}</td>`;
           }
           const wrapTitle = g.__wrapN>0 ? ` title="表盘原值 ${fmt(g.__rawPump)}，补齐 ${g.__wrapN} 位（+${g.__wrapN}×10⁶L）"` : '';
@@ -972,6 +1066,7 @@ function genSheet() {
     h += `</tbody></table></div>`;
   }
   $('sheetArea').innerHTML = h;
+  renderInboundBar();   // 同步入库核对工具条的计数与按钮状态
   if (window.__sheetScroll !== false) $('sheetArea').scrollIntoView({behavior: 'smooth'});
 }
 function cssId(s) { return s.replace(/[^A-Za-z0-9]/g, '_'); }
@@ -991,9 +1086,11 @@ function onL(el) {
   }
   const kEl = document.getElementById('K-' + cid);
   if (kEl) {
-    kEl.innerHTML = fmtP(c.K) + (c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">校</span>` : '');
-    kEl.className = 'tankval' + (c.adj ? ' corrected' : '');
-    kEl.title = c.adj ? c.reason : '';
+    const flag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">校</span>`
+                : c.manualCut ? `<span class="adj-flag manual" title="${esc(c.reason)}">核</span>` : '';
+    kEl.innerHTML = fmtP(c.K) + flag;
+    kEl.className = 'tankval' + ((c.adj || c.manualCut) ? ' corrected' : '');
+    kEl.title = (c.adj || c.manualCut) ? c.reason : '';
   }
   const m = document.getElementById('M-' + cid);
   if (m) {
