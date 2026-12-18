@@ -15,6 +15,24 @@ function zoneLabel(side) {
 }
 let PUMP_IN = false;   // 是否已导入流水（期末泵码已定）；读取阶段 false，期末数据一律留空
 let AUDIT_TIME = '';   // 全局统一盘点时刻（normTime 格式，精确到秒）；流水与液位仪共用锚点，全站通用
+// 按站缓存本次作业的填写状态：换站时保存旧站、回来时恢复，避免"对面站数据消失"。
+// 只缓存用户填的期末库存 L 与入库核对剔除状态；流水泵码/照片等派生数据不缓存。
+let STATION_DRAFT = {};   // 站名 -> {LVALUES:{...}, IN_EXCLUDES:[...], AUDIT_TIME:''}
+let CUR_STATION = '';     // 当前已加载站名（用于换站时归档旧站草稿）
+function saveDraft() {
+  if (!CUR_STATION || !DATA) return;
+  STATION_DRAFT[CUR_STATION] = {
+    L: JSON.parse(JSON.stringify(LVALUES)),
+    EX: Array.from(IN_EXCLUDES),
+    AT: AUDIT_TIME
+  };
+}
+function loadDraft(station) {
+  const d = STATION_DRAFT[station];
+  LVALUES = d ? JSON.parse(JSON.stringify(d.L || {})) : {};
+  IN_EXCLUDES = new Set(d && d.EX ? d.EX : []);
+  if (d && d.AT) AUDIT_TIME = d.AT;   // 盘点时刻按站记忆，切回自动恢复
+}
 let RAW_FLOW = null;   // 缓存原始流水 {kind:'xlsx',wb} / {kind:'json',j}，供改时刻后自动重取
 let API = '';                      // 可选实时 API（腾讯云/本机）；空=纯 GitHub 数据包模式
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
@@ -104,6 +122,7 @@ async function fetchData() {
       const j = await r.json();
       if (j.error) throw new Error(j.error);
       if (!j.ok || !j.data) throw new Error(j.detail || '返回数据为空');
+      saveDraft();   // 归档旧站草稿，换站不丢已填数据
       DATA = j.data;
       DATA.meta.snapshot = DATA.meta.snapshot || `${snapDay} 日 12:00`;
       DATA.meta.station_name = station;
@@ -125,6 +144,7 @@ async function fetchData() {
     msg.textContent = `❌ 数据包中没有「${station}」，请等下一次抓取推送后重试。`;
     return;
   }
+  saveDraft();   // 归档旧站草稿，换站不丢已填数据
   DATA = JSON.parse(JSON.stringify(snap));
   DATA.meta.station_name = station;
   msg.className = 'fetch-msg ok';
@@ -133,10 +153,11 @@ async function fetchData() {
 }
 function afterLoad() {
   EXPANDED.clear();
-  LVALUES = {};
-  IN_EXCLUDES.clear();   // 换站/重读：清空入库核对的手动剔除状态
-  // 换站 / 重读：清空期末相关状态，回到"只有期初数据"的干净起点
-  // 注意：全局盘点时刻 AUDIT_TIME 不清空——它是本次抽盘作业的统一锚点，全站通用
+  CUR_STATION = (DATA.meta.station_name || DATA.meta.station || '');
+  // 用户手填的期末库存 L 与入库核对剔除状态按站恢复——换站不再清空（"对面站数据消失"修复）。
+  // 若该站此前没填过，loadDraft 会给出干净的 {} / 空 Set。
+  loadDraft(CUR_STATION);
+  // 派生数据仍清空：泵码/流水/照片对应具体站与时刻，换站后必须重新导入，不能沿用。
   PUMP_IN = false;
   FLOW_PUMPS = {}; FLOW_TIME = ''; FLOW_SALE_SUMS = {}; FLOW_CUT_TIME = '';
   RAW_FLOW = null;
@@ -199,9 +220,10 @@ function tankCalc(side, t) {
   // 进列 = 月累计进货 − 当天进货；账面 = 期初 + 调整后进列 + 回罐 + 枪出其它 − 销售；
   // 损益 = 液位仪实盘 L − 调整后账面。不走自动的日报结账口径。
   if (IN_EXCLUDES.has(key) && (t.E_today || 0) > 0) {
-    const cut = r2(t.E_today);
+    // 进货不能为负：最多把当月进货剔到 0，不足部分不再往下减
+    const cut = Math.min(r2(t.E_today), Math.max(0, r2(t.E || 0)));
     c.cut = cut; c.manualCut = true;
-    c.Eadj = r2((t.E || 0) - cut);
+    c.Eadj = r2(Math.max(0, r2((t.E || 0) - cut)));
     c.K = PUMP_IN ? r2((t.D || 0) + c.Eadj + (t.F || 0) + gg - j) : null;
     c.M = (L != null && c.K != null) ? r2(L - c.K) : null;
     c.reason = `入库核对：已手动剔除本罐当天入库 ${fmt(cut)} L（从进列扣除，账面与损益同步重算）`;
@@ -216,9 +238,16 @@ function tankCalc(side, t) {
   if (gap <= FIX_GAP_ABS || gap <= Math.abs(Kstd) * FIX_GAP_PCT) return c;
   // 触发修正：以日报结账损益为权威，反推账面使 M=L-K 自洽
   const afterIn = r2(SY - Mstd);   // >0 盘后入库(多计进货) / <0 盘后销售(少计销售)
+  // 进货不能为负：盘后入库量必须能被"当天进货"解释（afterIn ≤ 当天进货）。
+  // 若 afterIn 超过当天进货、或扣完还是负，说明巨额差异另有原因（如真实盘亏/盘盈），
+  // 不是"盘后入库"，此时不修正，保留默认四数口径，绝不把进列减成负数。
+  const todayIn = Math.max(0, r2(t.E_today || 0));
+  if (afterIn > todayIn + 0.01) return c;
+  const eAdj = r2(r2(t.E || 0) - afterIn);
+  if (eAdj < 0) return c;
   c.SY = SY; c.afterIn = afterIn; c.adj = true;
   c.K = r2(L - SY); c.M = r2(SY);
-  c.Eadj = r2((t.E || 0) - afterIn);
+  c.Eadj = eAdj;
   c.reason = afterIn > 0
     ? `当天进货 ${fmt(c.E_today)} L 中有 ${fmt(afterIn)} L 在抽盘时刻后到货，已从进列剔除；按日报结账口径损益 ${fmt(SY)} L（原四数口径 ${fmt(Mstd)} L）`
     : `下午销售未计入抽盘时点泵码（日报结算口径 ${fmt(SY)} L，原四数口径 ${fmt(Mstd)} L）；已按日报结账口径修正`;
@@ -991,8 +1020,8 @@ function genSheet() {
         const c = tankCalc(side, t), Gt = r2(guns.reduce((a,g)=>a+(g.G||0),0));
         const L = LVALUES[key] != null ? LVALUES[key] : null;   // 期末库存默认空，等识别/手填，不预填账面
         const cid = cssId(key);
-        const adjTag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">校</span>`
-                       : c.manualCut ? `<span class="adj-flag manual" title="${esc(c.reason)}">核</span>` : '';
+        const adjTag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">入库修正</span>`
+                       : c.manualCut ? `<span class="adj-flag manual" title="${esc(c.reason)}">手动剔除</span>` : '';
         guns.forEach((g, gi) => {
           h += `<td class="gun">${esc(g.gun_no)}#</td>`;
           if (gi === 0) {
@@ -1027,7 +1056,7 @@ function genSheet() {
       const sl=haveAllL ? r2(gts.reduce((a,t)=>a+LVALUES[`${side}|${t.tank}`],0)) : null;
       // 油品列由上方 rowspan 覆盖；"小计"跨罐号+枪号两列后，直接接期初库存，不能多插空格列
       h += `<tr><td class="sub" colspan="2">小计</td>
-        <td class="sub">${fmt(sd)}</td><td class="sub" id="subE-${si}_${oi}"${anyAdj?' title="进货列已按日报结账口径剔除盘后入库"':''}>${fmt(se)}${anyAdj?' <span class="adj-flag">校</span>':''}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
+        <td class="sub">${fmt(sd)}</td><td class="sub" id="subE-${si}_${oi}"${anyAdj?' title="进货列已按日报结账口径剔除盘后入库"':''}>${fmt(se)}${anyAdj?' <span class="adj-flag">入库修正</span>':''}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
         <td class="sub"></td><td class="sub"></td><td class="sub">${fmtP(PUMP_IN?sj:null)}</td>
         <td class="sub" id="subK-${si}_${oi}">${fmtP(PUMP_IN?sk:null)}</td><td class="sub">${fmtP(sl)}</td><td class="sub" id="subM-${si}_${oi}">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
     }
@@ -1061,8 +1090,8 @@ function onL(el) {
   }
   const kEl = document.getElementById('K-' + cid);
   if (kEl) {
-    const flag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">校</span>`
-                : c.manualCut ? `<span class="adj-flag manual" title="${esc(c.reason)}">核</span>` : '';
+    const flag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">入库修正</span>`
+                : c.manualCut ? `<span class="adj-flag manual" title="${esc(c.reason)}">手动剔除</span>` : '';
     kEl.innerHTML = fmtP(c.K) + flag;
     kEl.className = 'tankval' + ((c.adj || c.manualCut) ? ' corrected' : '');
     kEl.title = (c.adj || c.manualCut) ? c.reason : '';
@@ -1093,7 +1122,7 @@ function refreshSubtotal(side) {
     const eEl = document.getElementById(`subE-${si}_${oi}`);
     const kEl = document.getElementById(`subK-${si}_${oi}`);
     const mEl = document.getElementById(`subM-${si}_${oi}`);
-    if (eEl) { eEl.innerHTML = fmt(se) + (anyAdj?' <span class="adj-flag">校</span>':''); eEl.title = anyAdj?'进货列已按日报结账口径剔除盘后入库':''; }
+    if (eEl) { eEl.innerHTML = fmt(se) + (anyAdj?' <span class="adj-flag">入库修正</span>':''); eEl.title = anyAdj?'进货列已按日报结账口径剔除盘后入库':''; }
     if (kEl) kEl.textContent = PUMP_IN ? fmtP(sk) : '—';
     if (mEl) mEl.textContent = (sl!=null&&PUMP_IN) ? fmt(r2(sl-sk)) : '—';
   });
