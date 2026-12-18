@@ -340,8 +340,8 @@ table.tree tr.enter{animation:rowin .3s var(--spring) both}
 .sheet-wrap{font-family:var(--mono);font-size:9px;color:var(--gold-deep);margin-left:2px}
 .cell-warn{background:rgba(255,193,92,.16)}
 /* 入库时点修正：账面/进列按日报结账口径剔除盘后入库，用角标与淡色高亮提示 */
-.adj-flag{display:inline-block;font-family:var(--mono);font-size:9px;line-height:1;color:#fff;background:#E8912A;
-  border-radius:3px;padding:2px 4px;margin-left:4px;vertical-align:1px;cursor:help}
+.adj-flag{display:inline-block;font-family:inherit;font-size:8.5px;line-height:1.1;color:#fff;background:#E8912A;
+  border-radius:3px;padding:2px 4px;margin-left:4px;vertical-align:1px;cursor:help;white-space:nowrap}
 .adj-flag.manual{background:#0A8C6B}
 table.ptable td.tankval.corrected{background:rgba(232,145,42,.10);box-shadow:inset 2px 0 0 #E8912A}
 @media print{ .adj-flag{-webkit-print-color-adjust:exact;print-color-adjust:exact} table.ptable td.tankval.corrected{-webkit-print-color-adjust:exact;print-color-adjust:exact} }
