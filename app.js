@@ -195,11 +195,15 @@ function tankK(t) {
   return r2((t.D || 0) + (t.E || 0) + (t.F || 0) + gg - j);
 }
 
-/* ---------- 入库时点异常修正（全站通用，默认四数口径不动） ----------
-   规则：只有当四数口径损益 Mstd 与日报结账损益 SY 出现大额分歧时，才判定为
-   "当天入库时点晚于抽盘"造成的错配，把盘后入库从进列剔除，以日报结账口径为准。
-   - 正常站（Mstd≈SY）一律不修正，仍用 液位仪L − 四数账面K。
-   - 修正后 账面K=L−SY、损益=SY，使表内 M=L−K 依然自洽；液位仪读数仍是实盘。
+/* ---------- 盘后入库对齐（全站通用，默认四数口径不动） ----------
+   问题：数据包 E 是"日报全天进货"，泵码 J 与液位仪 L 截止到抽盘时刻
+   （如南沙南 11:04 / 北 13:04）。下午到货会被算进抽盘前的账面，造成巨额假亏。
+   做法：只有当四数口径损益 Mstd 与日报结账损溢 SY 出现大额分歧时，才判定为
+   "当天入库时点晚于抽盘"，按 SY 反推出盘后入库量 afterIn = SY − Mstd，
+   从进列剔除，使抽盘损益与日报结账口径一致（南沙实测六罐全部对上，合计 −190.59 L）。
+   - 正常站（Mstd≈SY）不触发，仍用 液位仪L − 四数账面K。
+   - 剔除量必须能被"当天进货 E_today"解释（允许 2% / 200 L 容差，
+     覆盖泵码末位误差），且剔除后当月进货不得为负；否则回退四数口径。
    - 日报全空(华山 QD/XS=0)不修正，避免把"未填报"当成真实 0。 */
 const FIX_GAP_ABS = 1000;    // 损益分歧 >1000 L 才触发
 const FIX_GAP_PCT = 0.02;    // 且 >账面的 2%
@@ -238,19 +242,21 @@ function tankCalc(side, t) {
   if (gap <= FIX_GAP_ABS || gap <= Math.abs(Kstd) * FIX_GAP_PCT) return c;
   // 触发修正：以日报结账损益为权威，反推账面使 M=L-K 自洽
   const afterIn = r2(SY - Mstd);   // >0 盘后入库(多计进货) / <0 盘后销售(少计销售)
-  // 进货不能为负：盘后入库量必须能被"当天进货"解释（afterIn ≤ 当天进货）。
-  // 若 afterIn 超过当天进货、或扣完还是负，说明巨额差异另有原因（如真实盘亏/盘盈），
-  // 不是"盘后入库"，此时不修正，保留默认四数口径，绝不把进列减成负数。
+  // 剔除量必须能被"当天进货 E_today"解释。允许 2% / 200 L 容差：
+  // 泵码末笔与日报结账存在末位误差（南沙 2#罐 81.58 L / 12909 L），
+  // 容差内视为同一批到货；超出则说明巨额差异另有原因（真实盘亏/盘盈），
+  // 回退默认四数口径，绝不把进列减成负数。
   const todayIn = Math.max(0, r2(t.E_today || 0));
-  if (afterIn > todayIn + 0.01) return c;
+  const tol = Math.max(200, todayIn * 0.02);
+  if (afterIn > todayIn + tol + 0.01) return c;
   const eAdj = r2(r2(t.E || 0) - afterIn);
   if (eAdj < 0) return c;
   c.SY = SY; c.afterIn = afterIn; c.adj = true;
   c.K = r2(L - SY); c.M = r2(SY);
   c.Eadj = eAdj;
   c.reason = afterIn > 0
-    ? `当天进货 ${fmt(c.E_today)} L 中有 ${fmt(afterIn)} L 在抽盘时刻后到货，已从进列剔除；按日报结账口径损益 ${fmt(SY)} L（原四数口径 ${fmt(Mstd)} L）`
-    : `下午销售未计入抽盘时点泵码（日报结算口径 ${fmt(SY)} L，原四数口径 ${fmt(Mstd)} L）；已按日报结账口径修正`;
+    ? `当天进货 ${fmt(c.E_today)} L 中有 ${fmt(afterIn)} L 在抽盘时刻后到货，已从进列剔除；按日报结账口径损益 ${fmt(SY)} L（未对齐四数口径 ${fmt(Mstd)} L）`
+    : `下午销售未计入抽盘时点泵码（日报结算口径 ${fmt(SY)} L，未对齐四数口径 ${fmt(Mstd)} L）；已按日报结账口径对齐`;
   return c;
 }
 /* ---------- 入库核对：多轮逐笔剔除当天入库（全站通用） ----------
@@ -1020,7 +1026,7 @@ function genSheet() {
         const c = tankCalc(side, t), Gt = r2(guns.reduce((a,g)=>a+(g.G||0),0));
         const L = LVALUES[key] != null ? LVALUES[key] : null;   // 期末库存默认空，等识别/手填，不预填账面
         const cid = cssId(key);
-        const adjTag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">入库修正</span>`
+        const adjTag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">盘后入库</span>`
                        : c.manualCut ? `<span class="adj-flag manual" title="${esc(c.reason)}">手动剔除</span>` : '';
         guns.forEach((g, gi) => {
           h += `<td class="gun">${esc(g.gun_no)}#</td>`;
@@ -1056,7 +1062,7 @@ function genSheet() {
       const sl=haveAllL ? r2(gts.reduce((a,t)=>a+LVALUES[`${side}|${t.tank}`],0)) : null;
       // 油品列由上方 rowspan 覆盖；"小计"跨罐号+枪号两列后，直接接期初库存，不能多插空格列
       h += `<tr><td class="sub" colspan="2">小计</td>
-        <td class="sub">${fmt(sd)}</td><td class="sub" id="subE-${si}_${oi}"${anyAdj?' title="进货列已按日报结账口径剔除盘后入库"':''}>${fmt(se)}${anyAdj?' <span class="adj-flag">入库修正</span>':''}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
+        <td class="sub">${fmt(sd)}</td><td class="sub" id="subE-${si}_${oi}"${anyAdj?' title="当月进货已剔除抽盘时刻后到货，账面与损益按日报结账口径对齐"':''}>${fmt(se)}${anyAdj?' <span class="adj-flag">盘后入库</span>':''}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
         <td class="sub"></td><td class="sub"></td><td class="sub">${fmtP(PUMP_IN?sj:null)}</td>
         <td class="sub" id="subK-${si}_${oi}">${fmtP(PUMP_IN?sk:null)}</td><td class="sub">${fmtP(sl)}</td><td class="sub" id="subM-${si}_${oi}">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
     }
@@ -1090,7 +1096,7 @@ function onL(el) {
   }
   const kEl = document.getElementById('K-' + cid);
   if (kEl) {
-    const flag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">入库修正</span>`
+    const flag = c.adj ? `<span class="adj-flag" title="${esc(c.reason)}">盘后入库</span>`
                 : c.manualCut ? `<span class="adj-flag manual" title="${esc(c.reason)}">手动剔除</span>` : '';
     kEl.innerHTML = fmtP(c.K) + flag;
     kEl.className = 'tankval' + ((c.adj || c.manualCut) ? ' corrected' : '');
@@ -1122,7 +1128,7 @@ function refreshSubtotal(side) {
     const eEl = document.getElementById(`subE-${si}_${oi}`);
     const kEl = document.getElementById(`subK-${si}_${oi}`);
     const mEl = document.getElementById(`subM-${si}_${oi}`);
-    if (eEl) { eEl.innerHTML = fmt(se) + (anyAdj?' <span class="adj-flag">入库修正</span>':''); eEl.title = anyAdj?'进货列已按日报结账口径剔除盘后入库':''; }
+    if (eEl) { eEl.innerHTML = fmt(se) + (anyAdj?' <span class="adj-flag">盘后入库</span>':''); eEl.title = anyAdj?'当月进货已剔除抽盘时刻后到货，账面与损益按日报结账口径对齐':''; }
     if (kEl) kEl.textContent = PUMP_IN ? fmtP(sk) : '—';
     if (mEl) mEl.textContent = (sl!=null&&PUMP_IN) ? fmt(r2(sl-sk)) : '—';
   });
