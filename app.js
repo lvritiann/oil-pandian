@@ -225,12 +225,19 @@ function tankCalc(side, t) {
   // 损益 = 液位仪实盘 L − 调整后账面。不走自动的日报结账口径。
   if (IN_EXCLUDES.has(key) && (t.E_today || 0) > 0) {
     // 进货不能为负：最多把当月进货剔到 0，不足部分不再往下减
-    const cut = Math.min(r2(t.E_today), Math.max(0, r2(t.E || 0)));
-    c.cut = cut; c.manualCut = true;
+    let cut = Math.min(r2(t.E_today), Math.max(0, r2(t.E || 0)));
     c.Eadj = r2(Math.max(0, r2((t.E || 0) - cut)));
+    const kMan = PUMP_IN ? r2((t.D || 0) + c.Eadj + (t.F || 0) + gg - j) : null;
+    // 账面结存不能为负：若剔除后账面<0，回退到账面刚好为 0 的剔除量，不足部分不再剔
+    if (kMan != null && kMan < 0) {
+      cut = r2(Math.max(0, cut + kMan));   // kMan<0，等价于少剔 |kMan|
+      c.Eadj = r2(Math.max(0, r2((t.E || 0) - cut)));
+    }
+    c.cut = cut; c.manualCut = true;
     c.K = PUMP_IN ? r2((t.D || 0) + c.Eadj + (t.F || 0) + gg - j) : null;
+    if (c.K != null && c.K < 0) c.K = 0;   // 极端兜底：账面不为负
     c.M = (L != null && c.K != null) ? r2(L - c.K) : null;
-    c.reason = `入库核对：已手动剔除本罐当天入库 ${fmt(cut)} L（从进列扣除，账面与损益同步重算）`;
+    c.reason = `入库核对：已手动剔除本罐当天入库 ${fmt(cut)} L（从进列扣除，账面与损益同步重算；账面不为负）`;
     return c;
   }
   if (!PUMP_IN || L == null || Kstd == null) return c;
@@ -251,8 +258,12 @@ function tankCalc(side, t) {
   if (afterIn > todayIn + tol + 0.01) return c;
   const eAdj = r2(r2(t.E || 0) - afterIn);
   if (eAdj < 0) return c;
+  // 账面结存物理上不能为负：若按日报口径反推的 K=L−SY<0，说明该罐读数/罐位错配
+  // （如液位仪读数落错罐），此时不修正，回退四数口径，避免显示出不可能的负账面。
+  const kAdj = r2(L - SY);
+  if (kAdj < 0) return c;
   c.SY = SY; c.afterIn = afterIn; c.adj = true;
-  c.K = r2(L - SY); c.M = r2(SY);
+  c.K = kAdj; c.M = r2(SY);
   c.Eadj = eAdj;
   c.reason = afterIn > 0
     ? `当天进货 ${fmt(c.E_today)} L 中有 ${fmt(afterIn)} L 在抽盘时刻后到货，已从进列剔除；按日报结账口径损益 ${fmt(SY)} L（未对齐四数口径 ${fmt(Mstd)} L）`
@@ -763,28 +774,21 @@ function isNansha() {
   const m = (DATA && DATA.meta) || {};
   return /南沙/.test(String(m.station_name || m.station || ''));
 }
-// 是否需要操作者手动指定"目标罐"——只对【南沙 + 东（北）站】生效。
+// 是否需要操作者重点核对"目标罐"——只对【南沙 + 东（北）站】高亮提示。
 // 原因：南沙北站液位仪把罐标成 1/2/3/4，但南北区罐号重复（都有1#/2#），
-// 且 3#/4# 无法从液位仪读数区分，必须由操作者按实际罐位逐条选准。
-// 其他站、南沙南区仍走原来的"方向+罐号"自动落表，不打扰操作者。
+// 且同油品两个罐（1#与4#都是0#）读数无法自动区分，必须由操作者按实际罐位逐条选准。
+// 注意：高亮只影响提示样式，不再限制候选罐——每条读数都能选任意罐。
 function needManualTarget(rec) {
   if (!isNansha()) return false;
   const side = rec.side || recogSide(rec.tank);
   return side === '东（北）';
 }
-// 目标罐候选：南沙北站按"一二相连、三四相连"限定为二选一；
-// 液位仪标"1号"→北区1#罐/2#罐，标"2号"→北区3#罐/4#罐。
-// 其余读数（南沙南区、所有其他站）：全部罐可选，本方向的罐排前面，
-// 允许跨区纠正——照片方向标错时也能在下拉里选到正确的南/西站罐。
+// 目标罐候选：全站统一——所有读数都列出全部实际罐，本方向罐排前、允许跨区。
+// 南沙北站不再做"标1号→1#/2#、标2号→3#/4#"的二选一限制：液位仪面板罐号与
+// 账面罐号无法可靠对应，AI 一旦把油品标签读错，二选一就会把读数锁死在错误罐组，
+// 连带把进货/账面/损益带歪。现在让操作者自己在下拉里选 1#/2#/3#/4#（可跨区）。
 function targetCandidates(rec) {
   const all = allTanks();
-  if (needManualTarget(rec)) {
-    const north = all.filter(x => x.side === '东（北）');
-    const num = tankNum(rec.tank);
-    if (num === '1') return north.filter(x => ['1#罐', '2#罐'].includes(x.t.tank));
-    if (num === '2') return north.filter(x => ['3#罐', '4#罐'].includes(x.t.tank));
-    return north;   // 罐号读不出时显示全部4罐
-  }
   const side = rec.side || recogSide(rec.tank);
   if (!side) return all;
   return all.slice().sort((a, b) => (a.side === side ? 0 : 1) - (b.side === side ? 0 : 1));
@@ -826,7 +830,7 @@ function guessTarget(rec) {
 function assignTargets() {
   if (!RECOG.length) return;
   const used = new Set();
-  // 北站读数优先分配（二选一池较小，先占避免被南站/其他读数挤占）
+  // 北站读数优先分配（管路歧义最大，先占避免同油品多罐时被挤到错误罐）
   const ordered = RECOG.slice().sort((a, b) => (needManualTarget(b) ? 1 : 0) - (needManualTarget(a) ? 1 : 0));
   ordered.forEach(r => {
     const pool = targetCandidates(r), oil = oilNorm(r.oil), num = tankNum(r.tank);
@@ -930,8 +934,8 @@ function renderRecog() {
   const rows = $('recogRows');
   if (!RECOG.length) { rows.innerHTML = '<div style="color:var(--bad);font-size:11.5px">模型未识别到罐读数，请换更清晰的照片或手动填 L。</div>'; return; }
   const hasManual = RECOG.some(needManualTarget);
-  let head = `<div class="recog-hint">每条读数都已自动匹配一个<b>目标罐</b>，请核对下拉；如方向标错或匹配不对，直接在下拉里改到正确的罐（可跨区选）。填完点"确认填入"即可落表。</div>`;
-  if (hasManual) head += `<div class="recog-hint warn">南沙北站：面板标"1号"的两条对应北区 <b>1#罐(0#)</b>/<b>2#罐(92#)</b>，标"2号"的两条对应 <b>3#罐(95#)</b>/<b>4#罐(0#)</b>（一二相连、三四相连）。单靠读数分不出同组两个罐，请逐条选准。</div>`;
+  let head = `<div class="recog-hint">每条读数都已自动匹配一个<b>目标罐</b>（仅供参考默认值），请逐条核对下拉；<b>每条读数都可以自由选择 1#/2#/3#/4# 任意一个罐</b>（也可跨区），以操作者现场判断为准。选准后点"确认填入"落表。</div>`;
+  if (hasManual) head += `<div class="recog-hint warn">南沙北站：液位仪面板标"1号/2号"与账面罐号对不上，且 1#、4# 都是 0# 柴油、单靠读数分不出。<b>请操作者按实际罐位逐条选准</b>（四条读数任选 1#/2#/3#/4#，可重复可不选），程序不再按面板号限制。</div>`;
   rows.innerHTML = head + RECOG.map((t, i) => {
     const manual = needManualTarget(t);
     if (!t.target) t.target = guessTarget(t);
@@ -939,7 +943,7 @@ function renderRecog() {
     const sdLabel = sd === '东（北）' ? '东/北' : sd === '西（南）' ? '西/南' : '未标';
     const sdCls = sd === '东（北）' ? 'east' : sd === '西（南）' ? 'west' : 'none';
     const field = t.field ? `<span class="recog-field" title="AI 实际取值的字段名">${esc(t.field)}</span>` : '';
-    // 所有读数都给"目标罐"下拉：北站高亮二选一，其余可跨区选（解决南/西站方向标错写不进）
+    // 所有读数都给"目标罐"下拉：全站每条读数都可选任意罐（北站橙色高亮提示重点核对）
     const cand = targetCandidates(t);
     const opts = cand.map(x => `<option value="${esc(x.key)}"${x.key === t.target ? ' selected' : ''}>${esc(x.side === '东（北）' ? '东/北' : '西/南')} · ${esc(x.t.oil + ' · ' + x.t.tank)}</option>`).join('');
     const targetSel = `<select class="recog-target${manual ? ' ambig' : ''}" data-i="${i}" title="选择这条读数落到哪个罐（可跨区）" onchange="RECOG[${i}].target=this.value;renderRecogKeep(this)">${opts}</select>`;
@@ -1141,7 +1145,9 @@ function refreshSubtotal(side) {
 async function loadSnapshot(code) {
   const msg = $('fetchMsg');
   try {
-    const r = await fetch('data/snap_' + code + '.json', {signal: AbortSignal.timeout(8000)});
+    // 链接里用连字符(nansha-20261217)，文件名用下划线(snap_nansha_20261217.json)，统一归一化
+    const fileCode = code.replace(/-/g, '_');
+    const r = await fetch('data/snap_' + fileCode + '.json', {signal: AbortSignal.timeout(8000)});
     if (!r.ok) throw new Error('快照文件不存在 HTTP ' + r.status);
     const snap = await r.json();
     if (!STATIC) { const q = await fetch(DATA_URL); STATIC = await q.json(); }
