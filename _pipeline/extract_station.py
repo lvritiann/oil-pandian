@@ -97,11 +97,19 @@ def main():
     # sheet1 结构：行0 表头(列0=日号, 列1='枪号')，行1 子表头(金额/数量)，
     # 每个日号块 = 2 行表头 + N 行枪（N=该站枪数，南沙8/秦岭20）。
     # 期初区在行2起，直到下一个日号块标记前。
-    head = read_range(daily, 1, 0, 700, 0, 2)
+    # ★ 不能写死 0..700：天汉水城等站枪数多(36枪)，16~25号块落在 704~1011 行，
+    #   截在 700 会漏掉后半个月的泵码，误报"请求日号22未填报"。改为动态扩扫到末尾。
     block_rows = {}
-    for (r, c), v in head.items():
-        if c == 0 and v.isdigit() and head.get((r, 1), "").strip() == "枪号":
-            block_rows[int(v)] = r
+    scan_to = 1600
+    for _ in range(4):
+        head = read_range(daily, 1, 0, scan_to, 0, 2)
+        block_rows = {}
+        for (r, c), v in head.items():
+            if c == 0 and v.isdigit() and head.get((r, 1), "").strip() == "枪号":
+                block_rows[int(v)] = r
+        if max(block_rows.values(), default=0) < scan_to - 120:
+            break
+        scan_to += 1600
     actual_day = day
     if day not in block_rows:
         # 站未填报到指定日（如宁陕只到8号）→ 用最新可用日，并在 meta 明确标注，绝不编造
@@ -137,21 +145,23 @@ def main():
     # 逐日账自洽：期末 = 期初 + 进货 + 调拨 - 销售 + 本期损溢（已实测残差=0）
     # 账期初 D = 首个已结账日的期初库存；累计进货 E = 所有已结账日进货之和
     # 已结账日判定：期末库存列(col33/34/35)至少有一个 > 0；未结账日(期末=0)自动跳过
-    inv = read_range(daily, 14, 0, 55, 0, 42)
+    # ★ 不能写死 0..55 / range(6,52)：会计月 31 天×2 行 = 行6..67，
+    #   截在 55 会漏掉 18~25 号结账行，导致 D/E/QD/SY 只累计到 17 号。
+    inv = read_range(daily, 14, 0, 140, 0, 42)
     QCOLS, JHCOLS, DBCOLS, XSCOLS, QMCOLS, SYCOLS = \
         (3,4,5), (13,14,15), (23,24,25), (28,29,30), (33,34,35), (38,39,40)
     OILC = ("0#", "92#", "95#")
     def nv(r, c): return num(inv.get((r, c), ""))
     def closed_rows(par):
-        return [r for r in range(6, 52) if (r - par) % 2 == 0 and any(nv(r, c) > 0 for c in QMCOLS)]
+        return [r for r in range(6, 140) if (r - par) % 2 == 0 and any(nv(r, c) > 0 for c in QMCOLS)]
     INV, CLOSED_DAY = {}, {}
     for label, par in [("西（南）", 0), ("东（北）", 1)]:
         rows = closed_rows(par)
         first = rows[0] if rows else (6 if par == 0 else 7)
         last = rows[-1] if rows else first
-        # 当天(抽盘日17号)进货行：西南偶数行50 / 东北奇数行51。该行期末库存=0未参与结账，
-        # 但进货列(col13/14/15)有值(进货时点可能晚于抽盘时刻)；读不到一律nv→0.0，绝不抛异常。
-        today_row = 50 if par == 0 else 51
+        # 请求日号对应的进货行：26->6/7 ... 31->16/17, 1->18/19 ... 25->66/67
+        # 该行可能尚未结账(期末库存=0)，但进货列(col13/14/15)有值；读不到一律nv→0.0，绝不抛异常。
+        today_row = (6 + (day - 26) * 2 if day >= 26 else 18 + (day - 1) * 2) + par
         INV[label] = {
             "D": {o: nv(first, c) for o, c in zip(OILC, QCOLS)},
             "E": {o: sum(nv(r, c) for r in rows) for o, c in zip(OILC, JHCOLS)},
@@ -159,7 +169,7 @@ def main():
             "XS": {o: sum(nv(r, c) for r in rows) for o, c in zip(OILC, XSCOLS)},  # 日报销售(全账期口径)
             "QM": {o: nv(last, c) for o, c in zip(OILC, QMCOLS)},                  # 末结账日期末实盘
             "SY": {o: sum(nv(r, c) for r in rows) for o, c in zip(OILC, SYCOLS)},  # 本期损溢逐日累加
-            "E_today": {o: nv(today_row, c) for o, c in zip(OILC, JHCOLS)},        # 17号当天进货(晚于抽盘时刻则账面虚高)
+            "E_today": {o: nv(today_row, c) for o, c in zip(OILC, JHCOLS)},        # 请求日号当天进货(晚于抽盘时刻则账面虚高)
         }
         # 日号标签只写在西南行(偶数行)，东北行(奇数行)该列为空 → 取其前一行标签
         # 华山这类关停站 closed_rows 为空，必须容错，不能 rows[-1] 越界
@@ -230,7 +240,7 @@ def main():
             # 抽盘损益以日报账实差为准(账实同期，账自洽残差0)，不拿"11:04液位仪"减"全天账面"。
             QD = r2(INV[label]["QM"].get(oil, 0) * share)
             SYv = r2(INV[label]["SY"].get(oil, 0) * share)
-            # 当天(17号)进货按同一share分摊，供前端在"大额进货晚于抽盘时刻"时切换日报结账口径。
+            # 请求日号当天进货按同一share分摊，供前端在"大额进货晚于抽盘时刻"时切换日报结账口径。
             E_today = r2(INV[label]["E_today"].get(oil, 0) * share)
             side_out.append({"tank": tank, "oil": oil, "guns": guns,
                              "D": D, "E": E, "F": F, "G_total": 0.0,
