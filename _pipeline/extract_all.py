@@ -25,7 +25,7 @@ for st in CFG['stations']:
     name=st['name']
     out=HERE/f'{name}_pandian.json'
     cmd=[sys.executable, str(HERE/'extract_station.py'), name, str(st['gsheet']),
-         st['daily'], st['v20'], DAY, str(out)]
+         st['daily'], st['v20'], DAY, str(out), st.get('v2','')]
     try:
         p=subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', timeout=180)
         if p.returncode==0 and out.exists():
