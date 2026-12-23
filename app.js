@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261223f';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261223g';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -687,7 +687,7 @@ function applyPumpsToData(station) {
   // 期末泵码 I = 盘点时刻前最后一笔表盘泵码；无交易枪 = 期初（枪出 0）。
   // 倒挂（I<H，累计口径 vs 表盘口径）时在百万位补齐 N 位再相减，不再"周期不符跳过"。
   const BASE = 1e6;
-  let updated=0, noFlow=0, total=0, wrapped=0, warnCount=0;
+  let updated=0, noFlow=0, total=0, wrapped=0, warnCount=0, lockedCount=0;
   const wrapList=[], warnList=[];
   for (const side of Object.keys(DATA.sides)) {
     for (const t of tanksOf(side)) {
@@ -697,6 +697,9 @@ function applyPumpsToData(station) {
         const key = side+'|'+(String(g.gun_no).trim()+'号枪');
         const v = FLOW_PUMPS[key];
         if (v==null || !isFinite(Number(v))) { g.I=g.H; g.__fromFlow=false; noFlow++; continue; }
+        if (g.lockI) {   // 站方确认值锁定：流水可识别但不用其泵码覆盖 I/H（如换表/串枪枪号）
+          g.__fromFlow=true; updated++; lockedCount++; continue;
+        }
         const raw=Number(v), H=Number(g.H)||0;
         let N=0, I2=raw;
         if (raw < H) { N=Math.round((H-raw)/BASE); I2=raw+N*BASE; }
@@ -725,6 +728,7 @@ function applyPumpsToData(station) {
     <div class="fr-row"><span>无交易（枪出按 0）</span><b>${noFlow}</b></div>
     <div class="fr-row"><span>本站枪总数</span><b>${total}</b></div>
     <div class="fr-row"><span>倒挂补齐百万位</span><b>${wrapped}</b></div>
+    ${lockedCount?`<div class="fr-row"><span>站方确认值锁定枪</span><b>${lockedCount}</b></div>`:''}
     ${warnCount?`<div class="fr-row fr-warn"><span>⚠ 交叉校验待复核</span><b>${warnCount}</b></div>`:''}
     ${wrapList.length?`<div class="fr-note">补齐明细（表盘原值 + N×10⁶）：${wrapList.join('、')}</div>`:''}
     ${warnList.length?`<div class="fr-note fr-warn-note">⚠ 枪出与销量合计偏差超阈值（|差|&gt;2L 或 &gt;0.5%），仅提示复核、未改数字：${warnList.join('；')}</div>`:''}
