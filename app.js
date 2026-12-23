@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261223h';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261223i';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -163,6 +163,7 @@ function afterLoad() {
   // 派生数据仍清空：泵码/流水/照片对应具体站与时刻，换站后必须重新导入，不能沿用。
   PUMP_IN = false;
   FLOW_PUMPS = {}; FLOW_TIME = ''; FLOW_SALE_SUMS = {}; FLOW_CUT_TIME = '';
+  FLOW_EXCL = {n:0, vol:0, byNote:{}}; FLOW_SVC_INC = {n:0, vol:0};
   FLOW_FILE_NAMES = [];
   FLOW_LAST_TIME = '';   // 换站后流水末笔基准清空，等新站流水导入重新确定
   RAW_FLOW = null;
@@ -172,9 +173,13 @@ function afterLoad() {
   if (sp) {
     sp.querySelectorAll('.sp-btn').forEach(b => b.classList.toggle('active', b.dataset.side === PHOTO_SIDE));
   }
-  // 抹掉数据包自带的期末泵码快照——读取阶段期末一律为空，只能由导入流水产生
+  // 抹掉数据包自带的期末泵码快照——读取阶段期末一律为空，只能由导入流水产生；
+  // 但保留为 __snapI（日报期末泵码），仅在流水末笔泵码明显无效（如泵码列缺失回填销量）时回退兜底
   for (const side of Object.keys(DATA.sides)) {
-    for (const t of tanksOf(side)) { for (const g of (t.guns || [])) { g.I = null; } }
+    for (const t of tanksOf(side)) { for (const g of (t.guns || [])) {
+      g.__snapI = (g.I != null && isFinite(Number(g.I))) ? Number(g.I) : null;
+      g.I = null;
+    } }
   }
   const fr = $('flowResult'); if (fr) fr.style.display = 'none';
   const rr = $('recogResult'); if (rr) rr.style.display = 'none';
@@ -388,11 +393,22 @@ async function uploadFile(file, kind) {
   return r.json();
 }
 /* ---------- 流水处理：按盘点时刻取每枪最后一笔有效泵码 ---------- */
-// 流水列：A订单时间(0) F枪号(5) G销量(6) H泵码(7) U结算账户(20) AB商户名称(27)
+// 流水列：A订单时间(0) F枪号(5) G销量(6) H泵码(7) U结算账户(20) V支付方式(21) AB商户名称(27) AF备注(31)
 let FLOW_PUMPS = {};     // "区|枪号" -> 泵码（盘点时刻前最后一笔有效表盘值）
 let FLOW_TIME = '';      // 盘点时刻（用户手动设定 或 流水末笔时间）
 let FLOW_CUT_TIME = '';  // 界面手动设置的盘点时刻（datetime-local 原值）
 let FLOW_SALE_SUMS = {}; // "区|枪号" -> 当前会计月逐笔销量合计（交叉校验用）
+let FLOW_EXCL = {n:0, vol:0, byNote:{}}; // 不计入销售的特殊支付（异常订单/异常定单/网络异常/重复订单等）
+let FLOW_SVC_INC = {n:0, vol:0};         // 特殊支付中计入销售的自用消耗（服务区发电/发电机/加油）
+/* 流水行口径：哪些行计入销售
+   - 普通支付（现金/微信/支付宝/POS/会员卡/实体卡/回罐等）一律计入；
+   - 特殊支付：异常订单、异常定单、网络异常、重复订单等不算正常销售 → 剔除，不累加销量校验、不作泵码候选；
+   - 例外：备注为服务区自用消耗（服务区发电/服务区发电机/服务区加油）的实际加油 → 计入。 */
+function flowRowCounted(pay, note) {
+  pay = String(pay || '').trim();
+  if (pay.indexOf('特殊') < 0) return true;
+  return /发电|服务区加油/.test(String(note || ''));
+}
 // 归一化时刻文本：datetime-local 的 "YYYY-MM-DDTHH:MM[:SS]" -> "YYYY-MM-DD HH:MM:SS"
 function normTime(s) {
   let x = String(s||'').replace('T',' ').trim().replace(/\//g,'-');
@@ -475,6 +491,8 @@ function parseFlowWorkbook(wb, curStation, cutTime) {
   const rows = XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:''});
   const pumps = {};       // "区|N号枪" -> {v, t}
   const saleSums = {};    // "区|N号枪" -> 窗口内逐笔销量合计
+  const excl = {n:0, vol:0, byNote:{}};   // 剔除（不计入销售）的特殊支付行统计
+  const svcInc = {n:0, vol:0};            // 特殊支付中计入的自用消耗（服务区发电/加油）统计
   let lastTime = '';
   const cut = normTime(cutTime);
   // 找表头行（含"枪号""泵码"）
@@ -487,7 +505,9 @@ function parseFlowWorkbook(wb, curStation, cutTime) {
   const cTime=hdr.indexOf('订单时间'), cGun=hdr.indexOf('枪号'),
         cPump=hdr.indexOf('泵码'), cSale=hdr.indexOf('销量'),
         cAcct=hdr.findIndex(x=>x.includes('结算账户')),
-        cMerch=hdr.findIndex(x=>x.includes('商户名称'));
+        cMerch=hdr.findIndex(x=>x.includes('商户名称')),
+        cPay=hdr.findIndex(x=>x.includes('支付方式')),
+        cNote=hdr.findIndex(x=>x.trim()==='备注');
   if (cGun<0||cPump<0) throw new Error('流水缺少「枪号」或「泵码」列');
   const win = acctWindow((STATIC && STATIC.acct_month) || (DATA && DATA.meta && DATA.meta.acct_month) || '');
   for (let i=head+1;i<rows.length;i++){
@@ -504,16 +524,26 @@ function parseFlowWorkbook(wb, curStation, cutTime) {
     const pump=parseFloat(String(r[cPump]||'').replace(/,/g,''));
     if(!gun) continue;
     const key=side+'|'+gun;
-    if (cSale>=0) {
-      const sale=parseFloat(String(r[cSale]||'').replace(/,/g,''));
-      if (isFinite(sale)) saleSums[key]=(saleSums[key]||0)+sale;
+    const pay = cPay>=0 ? String(r[cPay]||'').trim() : '';
+    const note = cNote>=0 ? String(r[cNote]||'').trim() : '';
+    const saleRaw = cSale>=0 ? parseFloat(String(r[cSale]||'').replace(/,/g,'')) : NaN;
+    const sale = isFinite(saleRaw) ? saleRaw : 0;
+    // 口径过滤：特殊支付中的异常订单/异常定单/网络异常/重复订单不计入销售
+    if (!flowRowCounted(pay, note)) {
+      excl.n++; excl.vol += sale;
+      const tag = note || '特殊支付';
+      const b = excl.byNote[tag] || (excl.byNote[tag] = {n:0, vol:0});
+      b.n++; b.vol += sale;
+      continue;                                             // 不累销量校验、不作泵码候选
     }
+    if (pay.indexOf('特殊') >= 0) { svcInc.n++; svcInc.vol += sale; }  // 服务区发电/加油等自用：计入
+    if (cSale>=0) saleSums[key]=(saleSums[key]||0)+sale;
     if(!isFinite(pump) || pump<=0) continue;                // 跳过泵码<=0的脏值
     // 取盘点时刻前"时间最新"的有效笔；不再取数值最大
     const prev=pumps[key];
     if(!prev || (t && t>prev.t) || (!prev.t && t)) pumps[key]={v:pump,t};
   }
-  return {pumps, lastTime, saleSums};
+  return {pumps, lastTime, saleSums, excl, svcInc};
 }
 
 /* ---------- 全局统一盘点时刻：设定后流水/液位仪共用；改时刻自动重取 ---------- */
@@ -569,9 +599,11 @@ function recalcByAuditTime() {
   if (!DATA || !RAW_FLOW) return;
   const station = DATA.meta.station_name || DATA.meta.station || '';
   if (RAW_FLOW.kind === 'xlsx') {
-    const {pumps, lastTime, saleSums} = parseFlowWorkbook(RAW_FLOW.wb, station, AUDIT_TIME);
+    const {pumps, lastTime, saleSums, excl, svcInc} = parseFlowWorkbook(RAW_FLOW.wb, station, AUDIT_TIME);
     FLOW_PUMPS = {}; Object.keys(pumps).forEach(k => FLOW_PUMPS[k] = pumps[k].v);
     FLOW_SALE_SUMS = saleSums || {};
+    FLOW_EXCL = excl || {n:0, vol:0, byNote:{}};
+    FLOW_SVC_INC = svcInc || {n:0, vol:0};
     FLOW_TIME = AUDIT_TIME || (lastTime || '上传时刻');
     applyPumpsToData(station);
   } else if (RAW_FLOW.kind === 'json') {
@@ -587,6 +619,8 @@ function recalcByAuditTime() {
     const merged = computeFlowFromEntries(RAW_FLOW.entries, station, AUDIT_TIME);
     FLOW_PUMPS = {}; Object.keys(merged.pumps).forEach(k => FLOW_PUMPS[k] = merged.pumps[k].v);
     FLOW_SALE_SUMS = merged.saleSums || {};
+    FLOW_EXCL = merged.excl || {n:0, vol:0, byNote:{}};
+    FLOW_SVC_INC = merged.svcInc || {n:0, vol:0};
     FLOW_TIME = AUDIT_TIME || (merged.lastTime || '上传时刻');
     applyPumpsToData(station);
   }
@@ -602,10 +636,20 @@ function flowResultFromJson(j) {
   Object.keys(j.sale_sums || {}).forEach(sd => Object.keys(j.sale_sums[sd]).forEach(gun => {
     saleSums[sd + '|' + gun] = j.sale_sums[sd][gun];
   }));
-  return {pumps, lastTime: j.cut_time || '', saleSums};
+  // 预处理 JSON 可选带剔除/计入统计（旧 JSON 无此字段按 0 处理）
+  const xe = j.excluded || {}, byNote = {};
+  Object.keys(xe.by_note || {}).forEach(k => {
+    const o = xe.by_note[k] || {};
+    byNote[k] = {n: Number(o.n) || 0, vol: Number(o.vol) || 0};
+  });
+  const xs = j.svc_included || {};
+  return {pumps, lastTime: j.cut_time || '', saleSums,
+          excl: {n: Number(xe.n) || 0, vol: Number(xe.vol) || 0, byNote},
+          svcInc: {n: Number(xs.n) || 0, vol: Number(xs.vol) || 0}};
 }
 function mergeFlowResults(results) {
   const pumps = {}, saleSums = {}; let lastTime = '';
+  const excl = {n:0, vol:0, byNote:{}}, svcInc = {n:0, vol:0};
   for (const r of results) {
     Object.keys(r.pumps || {}).forEach(k => {
       const cur = r.pumps[k], prev = pumps[k];
@@ -613,8 +657,16 @@ function mergeFlowResults(results) {
     });
     Object.keys(r.saleSums || {}).forEach(k => { saleSums[k] = (saleSums[k] || 0) + Number(r.saleSums[k] || 0); });
     if (r.lastTime && r.lastTime > lastTime) lastTime = r.lastTime;
+    const e = r.excl || {n:0, vol:0, byNote:{}};
+    excl.n += e.n || 0; excl.vol += e.vol || 0;
+    Object.keys(e.byNote || {}).forEach(k => {
+      const s = e.byNote[k], d = excl.byNote[k] || (excl.byNote[k] = {n:0, vol:0});
+      d.n += s.n || 0; d.vol += s.vol || 0;
+    });
+    const sv = r.svcInc || {n:0, vol:0};
+    svcInc.n += sv.n || 0; svcInc.vol += sv.vol || 0;
   }
-  return {pumps, lastTime, saleSums};
+  return {pumps, lastTime, saleSums, excl, svcInc};
 }
 function computeFlowFromEntries(entries, station, cutTime) {
   const results = [];
@@ -674,6 +726,8 @@ async function handleFlowFiles(files) {
     FLOW_FILE_NAMES = fileInfos;
     FLOW_PUMPS = {}; Object.keys(merged.pumps).forEach(k => FLOW_PUMPS[k] = merged.pumps[k].v);
     FLOW_SALE_SUMS = merged.saleSums || {};
+    FLOW_EXCL = merged.excl || {n:0, vol:0, byNote:{}};
+    FLOW_SVC_INC = merged.svcInc || {n:0, vol:0};
     FLOW_TIME = FLOW_CUT_TIME ? normTime(FLOW_CUT_TIME) : (merged.lastTime || '上传时刻');
     applyPumpsToData(station);
     if (errs.length) list.innerHTML += errs.map(e => `<div class="file-item">❌ ${esc(e)}</div>`).join('');
@@ -687,24 +741,35 @@ function applyPumpsToData(station) {
   // 期末泵码 I = 盘点时刻前最后一笔表盘泵码；无交易枪 = 期初（枪出 0）。
   // 倒挂（I<H，累计口径 vs 表盘口径）时在百万位补齐 N 位再相减，不再"周期不符跳过"。
   const BASE = 1e6;
-  let updated=0, noFlow=0, total=0, wrapped=0, warnCount=0, lockedCount=0;
-  const wrapList=[], warnList=[];
+  let updated=0, noFlow=0, total=0, wrapped=0, warnCount=0, fallbackCount=0;
+  const wrapList=[], warnList=[], fallbackList=[];
   for (const side of Object.keys(DATA.sides)) {
     for (const t of tanksOf(side)) {
       for (const g of (t.guns||[])) {
         total++;
-        g.__mismatch=false; g.__warn=false; g.__wrapN=0; g.__rawPump=null;
+        g.__mismatch=false; g.__warn=false; g.__wrapN=0; g.__rawPump=null; g.__fallback=false;
         const key = side+'|'+(String(g.gun_no).trim()+'号枪');
         const v = FLOW_PUMPS[key];
         if (v==null || !isFinite(Number(v))) { g.I=g.H; g.__fromFlow=false; noFlow++; continue; }
-        if (g.lockI) {   // 站方确认值锁定：流水可识别但不用其泵码覆盖 I/H（如换表/串枪枪号）
-          g.__fromFlow=true; updated++; lockedCount++; continue;
-        }
         const raw=Number(v), H=Number(g.H)||0;
         let N=0, I2=raw;
         if (raw < H) { N=Math.round((H-raw)/BASE); I2=raw+N*BASE; }
-        g.I=r2(I2); g.__rawPump=raw; g.__wrapN=N; g.__fromFlow=true; updated++;
-        if (N>0) { wrapped++; wrapList.push(`${esc(g.gun_no)}#(表盘${fmt(raw)}+${N}位)`); }
+        if (I2 < H) {
+          // 补齐后仍低于期初：该泵码非表盘累计值（如导出把泵码列写成销量/丢数），判为无效。
+          // 回退用数据包里的日报期末泵码（截至 snapshot 日）；无快照才按无交易处理。
+          const snapI = Number(g.__snapI);
+          if (isFinite(snapI) && snapI > 0) {
+            g.I=r2(snapI); g.__rawPump=raw; g.__wrapN=0; g.__fromFlow=false; g.__fallback=true;
+            fallbackCount++; updated++;
+            fallbackList.push(`${esc(g.gun_no)}#(流水泵码${fmt(raw)}无效→日报期末${fmt(snapI)}${DATA.meta&&DATA.meta.snapshot?'·快照'+String(DATA.meta.snapshot).slice(0,10):''})`);
+          } else {
+            g.I=H; g.__fromFlow=false; noFlow++;
+            continue;
+          }
+        } else {
+          g.I=r2(I2); g.__rawPump=raw; g.__wrapN=N; g.__fromFlow=true; updated++;
+          if (N>0) { wrapped++; wrapList.push(`${esc(g.gun_no)}#(表盘${fmt(raw)}+${N}位)`); }
+        }
         // 交叉校验：J 与逐笔销量合计 sale_sum 比对，超阈值仅标黄提示，不拦截、不改数字
         const sale=FLOW_SALE_SUMS[key];
         if (sale!=null && isFinite(Number(sale))) {
@@ -718,6 +783,12 @@ function applyPumpsToData(station) {
       }
     }
   }
+  const ex = FLOW_EXCL || {n:0, vol:0, byNote:{}};
+  const exclCount = Number(ex.n) || 0, exclVol = r2(Number(ex.vol) || 0);
+  const exNotes = Object.keys(ex.byNote || {}).filter(k => ex.byNote[k] && ex.byNote[k].n);
+  const exclNote = exNotes.map(k => `${esc(k)} ${ex.byNote[k].n}笔/${fmt(r2(ex.byNote[k].vol))}L`).join('、');
+  const sv = FLOW_SVC_INC || {n:0, vol:0};
+  const svcCount = Number(sv.n) || 0, svcVol = r2(Number(sv.vol) || 0);
   box.style.display='block';
   box.className='flow-result'+(warnCount?' has-warn':'');
   const timeSrc = (FLOW_LAST_TIME && AUDIT_TIME && AUDIT_TIME !== FLOW_LAST_TIME)
@@ -728,9 +799,13 @@ function applyPumpsToData(station) {
     <div class="fr-row"><span>无交易（枪出按 0）</span><b>${noFlow}</b></div>
     <div class="fr-row"><span>本站枪总数</span><b>${total}</b></div>
     <div class="fr-row"><span>倒挂补齐百万位</span><b>${wrapped}</b></div>
-    ${lockedCount?`<div class="fr-row"><span>站方确认值锁定枪</span><b>${lockedCount}</b></div>`:''}
+    ${fallbackCount?`<div class="fr-row"><span>流水泵码无效·回退日报期末</span><b>${fallbackCount}</b></div>`:''}
+    ${exclCount?`<div class="fr-row"><span>特殊支付不计入销售（异常/重复等）</span><b>${exclCount} 笔 · ${fmt(exclVol)} L</b></div>`:''}
+    ${svcCount?`<div class="fr-row"><span>特殊支付计入（服务区发电/加油等自用）</span><b>${svcCount} 笔 · ${fmt(svcVol)} L</b></div>`:''}
     ${warnCount?`<div class="fr-row fr-warn"><span>⚠ 交叉校验待复核</span><b>${warnCount}</b></div>`:''}
     ${wrapList.length?`<div class="fr-note">补齐明细（表盘原值 + N×10⁶）：${wrapList.join('、')}</div>`:''}
+    ${fallbackList.length?`<div class="fr-note">回退明细（流水泵码补齐后仍低于期初，判为无效）：${fallbackList.join('、')}</div>`:''}
+    ${exclNote?`<div class="fr-note">不计入口径明细（备注）：${exclNote}（已剔除，不累加销量校验、不作泵码候选）</div>`:''}
     ${warnList.length?`<div class="fr-note fr-warn-note">⚠ 枪出与销量合计偏差超阈值（|差|&gt;2L 或 &gt;0.5%），仅提示复核、未改数字：${warnList.join('；')}</div>`:''}
     <div class="fr-note">期末泵码 = 盘点时刻前最后一笔有效表盘值；倒挂时自动补齐百万位再算枪出。枪出 / 账面结存 / 盈亏已重算，下方抽盘表同步刷新。</div>`;
   list.innerHTML = (FLOW_FILE_NAMES.length
@@ -1255,6 +1330,7 @@ async function loadSnapshot(code) {
 
     // 2) 注入流水末笔泵码 → 复用页面既有的 FLOW_PUMPS + 倒挂补齐逻辑
     FLOW_PUMPS = {}; FLOW_SALE_SUMS = {}; FLOW_FILE_NAMES = [];
+    FLOW_EXCL = {n:0, vol:0, byNote:{}}; FLOW_SVC_INC = {n:0, vol:0};
     Object.keys(snap.pumps || {}).forEach(k => FLOW_PUMPS[k] = snap.pumps[k]);
     FLOW_CUT_TIME = AUDIT_TIME;
     applyPumpsToData(station);   // 内部完成倒挂补齐、PUMP_IN=true、renderDash/renderTree/genSheet
