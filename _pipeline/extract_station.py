@@ -71,6 +71,24 @@ def num(s):
 
 r2 = lambda x: round(x + 1e-9, 2)
 
+def alloc_amounts(total, weights):
+    """按权重把合计拆到各罐，四舍五入到 2 位并保证 Σ拆分 == 合计（差额落在最大权重项）。"""
+    n = len(weights)
+    total = r2(total)
+    if n == 0:
+        return []
+    ws = [max(0.0, float(w or 0)) for w in weights]
+    sw = sum(ws)
+    if sw <= 0:
+        vals = [r2(total / n) for _ in range(n)]
+    else:
+        vals = [r2(total * w / sw) for w in ws]
+    diff = r2(total - sum(vals))
+    if abs(diff) >= 0.005:
+        k = max(range(n), key=lambda i: (ws[i] if sw > 0 else 0, -i))
+        vals[k] = r2(vals[k] + diff)
+    return vals
+
 def main():
     station, gsheet, daily, v20, day, outfile = sys.argv[1:7]
     day = int(day)   # 仅作会计月定位参考；实际取数日号由在线最新可用日决定，绝不预设"请求日号"
@@ -327,130 +345,96 @@ def main():
     print(f"[收油表] 区间 {start_iso}..{end_iso} 记录 {sy_window_rows} 条，按罐合计: " +
           ", ".join(f"{k}={r2(v)}" for k, v in sorted(sy_by_code.items())))
 
-    # ---- 5) 组装：任意罐数/枪数，枪按真实映射；逐罐实际值，不做加权分摊 ----
+    # 4c) 日报月报 sheet10「回罐」：本月累计（合计行按 西/南站、东/北站 分侧，按油品分列）
+    #     列：col2=-10#、col3=0#、col4=92#、col5=95#（行4/5为合计行）
+    hui = {label: {} for label in sides}
+    try:
+        Mh = read_range(daily, 10, 0, 15, 0, 12)
+        seen_hui = set()
+        for r in range(0, 15):
+            sd = str(Mh.get((r, 1), "")).strip()
+            if not sd:
+                continue
+            lab = "西（南）" if ("西" in sd or "南" in sd) else ("东（北）" if ("东" in sd or "北" in sd) else None)
+            if lab and lab in hui and lab not in seen_hui:
+                hui[lab] = {"-10#": num(Mh.get((r, 2), "")), "0#": num(Mh.get((r, 3), "")),
+                            "92#": num(Mh.get((r, 4), "")), "95#": num(Mh.get((r, 5), ""))}
+                seen_hui.add(lab)
+        print("[回罐表] " + "; ".join(f"{lab}:" + ",".join(f"{k}={r2(v)}" for k, v in sorted(d.items()))
+                                     for lab, d in hui.items()))
+    except Exception as _e:
+        print(f"[WARN] 回罐表读取失败，按 0 处理: {_e}")
+
+    # ---- 5) 组装：日报口径为准；多罐组按实际来源比例拆到罐，合计恒等日报 ----
+    #   期初 D：一律取日报库存日报期初；多罐组按 V20 罐表逐罐期初比例拆分
+    #   进货 E：一律取日报本期进货；多罐组按收油统计表实际入库体积(卸入罐号)比例拆分
+    #   回罐 G：取日报回罐表本月累计（按油品）；多罐组按实际入库比例分摊
+    #   枪出 J：按泵码 I−H；账面 K = D+E+F+G−ΣJ
     oil_bucket = lambda o: "-10#" if str(o).startswith("-") else o   # -20#/-10# 归日报负号柴油列
     result = {"meta": {"station": station, "snapshot_day": actual_day,
                        "data_note": "",   # 抽盘随时抽取，不预设请求日号、不报"未填报"告警
                        "sources": {"枪罐映射": "枪罐对应表",
                                    "泵码": "日报月报sheet1(截至日号%s；页面导入流水后按末笔时刻重取)" % actual_day,
-                                   "期初+进货": "逐罐实际值：单罐油品取日报sheet14该侧该油品实际值；同油品多罐取 V20罐表逐罐期初/销售/期末实际库存 + 收油统计表按卸入罐号逐笔实际入库（不做加权分摊）；日报结算截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
-                                   "账面算法": "纯四数口径(J=流水泵码I-H,账面K=期初D+进货E+调拨/回罐F+回罐G-ΣJ,损益M=液位仪L-K);系统不自动修正,当天进货晚于抽盘时刻时由操作员在页面【入库核对】逐笔手动剔除当天进货",
-                                   "V20": "同油品多罐时逐罐实际值直接取自 V20 罐表(期初col9/销售col1/实际库存col3)与收油统计表(卸入罐号+入库体积)，不再按权重分摊；单罐油品直接取日报"}},
+                                   "期初+进货": "期初=日报库存日报本月期初(多罐组按V20逐罐期初比例拆分，合计恒等日报)；进货=日报本期进货(多罐组按收油统计表实际入库体积比例拆分，合计恒等日报)；回罐=日报月报sheet10回罐本月累计(按油品，多罐组分摊)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
+                                   "账面算法": "纯四数口径(J=泵码I-H,账面K=期初D+进货E+调拨F+回罐G-ΣJ,损益M=液位仪L-K);系统不自动修正,当天进货晚于抽盘时刻时由操作员在页面【入库核对】逐笔手动剔除当天进货",
+                                   "V20": "V20罐表仅用于多罐组期初/期末实际库存与拆分比例参考；进货总量以日报为准"}},
               "sides": {}}
     for label, mapping in sides.items():
         groups = {}
         for tank, info in mapping.items():
             groups.setdefault(oil_bucket(info["oil"]), []).append(tank)
-        # 每个多罐油品组判断收油表是否有该组实际记录（有则用收油逐罐实际入库，无则回退 V20 罐表 col8）
-        group_use_sy = {}
-        group_D_fb = {}
+        split = {}
         for b, ts in groups.items():
-            group_use_sy[b] = sum(sy_by_code.get(tank_code.get((label, t), ""), 0.0) for t in ts) > 0
-            # 期初一致性兜底：V20 罐表个别站整列缺值/跳变（秦岭西站期初全空、东站 3# 期初 44,913 跳变），
-            # 多罐组 V20 实际期初合计为 0 或偏离日报期初 ±25% 时，按日报期初均分（无逐罐可信实际值时的保底）
-            d_sum = sum(tank_actual.get((label, t), {}).get("D", 0.0) for t in ts)
-            d_daily = INV[label]["D"].get(b, 0.0)
-            fb = len(ts) > 1 and d_daily > 0 and (d_sum <= 0 or d_sum > d_daily * 1.25 or d_sum < d_daily * 0.75)
-            group_D_fb[b] = fb
-            if fb:
-                print(f"[期初兜底] {label} {b} V20逐罐期初合计={r2(d_sum)} 与日报期初={r2(d_daily)} 偏差过大/缺失 → 按日报期初均分")
+            recs = [tank_actual.get((label, t), {}) for t in ts]
+            codes = [tank_code.get((label, t), "") for t in ts]
+            w_sy = [sy_by_code.get(c, 0.0) for c in codes]
+            if sum(w_sy) <= 0:
+                w_sy = [rec.get("E_v20", 0.0) for rec in recs]
+            w_e = w_sy if sum(w_sy) > 0 else [1.0] * len(ts)
+            w_d = [rec.get("D", 0.0) for rec in recs]
+            if sum(w_d) <= 0:
+                w_d = [1.0] * len(ts)
+            D_tot = r2(INV[label]["D"].get(b, 0.0))
+            E_tot = r2(INV[label]["E"].get(b, 0.0))
+            Et_tot = r2(INV[label]["E_today"].get(b, 0.0))
+            F_tot = r2(INV[label]["F"].get(b, 0.0))
+            G_tot = r2(hui.get(label, {}).get(b, 0.0))
+            d_alloc = alloc_amounts(D_tot, w_d)
+            e_alloc = alloc_amounts(E_tot, w_e)
+            et_alloc = alloc_amounts(Et_tot, w_e)
+            f_alloc = alloc_amounts(F_tot, w_e) if F_tot else [0.0] * len(ts)
+            g_alloc = alloc_amounts(G_tot, w_e) if G_tot else [0.0] * len(ts)
+            for i, t in enumerate(ts):
+                split[t] = {"D": d_alloc[i], "E": e_alloc[i], "E_today": et_alloc[i],
+                            "F": f_alloc[i], "G": g_alloc[i]}
+            if len(ts) > 1:
+                print(f"[拆分] {label} {b} 日报期初={D_tot}→{[x for x in d_alloc]} 日报进货={E_tot}→{[x for x in e_alloc]} 回罐={G_tot}→{[x for x in g_alloc]}")
         side_out = []
         for tank, info in mapping.items():
             oil = info["oil"]; b = oil_bucket(oil)
+            sp = split[tank]
             guns = []
             for g in info["guns"]:
                 h = init_pump[label].get(g, 0.0)
                 i = end_pump[label].get(g, h)
                 guns.append({"gun_no": g, "H": r2(h), "I": r2(i), "J": r2(i - h), "G": 0.0})
             Jt = r2(sum(x["J"] for x in guns))
-            single = len(groups[b]) == 1
-            if single:
-                # 该侧该油品只有 1 个罐：日报实际值就是该罐实际值，无需任何分摊
-                D = r2(INV[label]["D"].get(b, 0))
-                E = r2(INV[label]["E"].get(b, 0))
-                F = r2(INV[label]["F"].get(b, 0))
-                XS = r2(INV[label]["XS"].get(b, 0))
-                QD = r2(INV[label]["QM"].get(b, 0))
-                E_today = r2(INV[label]["E_today"].get(b, 0))
-                SYv = r2(INV[label]["SY"].get(b, 0))
-            else:
-                # 同油品多罐：逐罐实际值，不做加权分摊
-                rec = tank_actual.get((label, tank), {})
-                if group_D_fb.get(b):
-                    D = r2(INV[label]["D"].get(b, 0.0) / len(groups[b]))
-                else:
-                    D = r2(rec.get("D", 0.0))
-                if group_use_sy.get(b):
-                    code = tank_code.get((label, tank), "")
-                    E = r2(sy_by_code.get(code, 0.0))
-                    E_today = r2(sy_today_by_code.get(code, 0.0))
-                else:
-                    E = r2(rec.get("E_v20", 0.0))
-                    E_today = r2(rec.get("E_today_v20", 0.0))
-                F = 0.0
-                if INV[label]["F"].get(b, 0):
-                    print(f"[WARN] {label} {b} 日报有调拨/回罐 {INV[label]['F'][b]} 但该油品为多罐且无逐罐实际调拨，按0处理")
-                XS = r2(rec.get("XS", 0.0))
-                QD = r2(rec.get("QD", 0.0))
-                SYv = r2(QD - (D + E + F - XS))
-            K = r2(D + E + F - XS)
+            D, E, E_today = r2(sp["D"]), r2(sp["E"]), r2(sp["E_today"])
+            F, Gv = r2(sp["F"]), r2(sp["G"])
+            if guns and Gv:
+                guns[0]["G"] = Gv
+            # 销售 XS 统一用泵码枪出 ΣJ（账面 K 同口径）
+            XS = r2(Jt)
+            rec = tank_actual.get((label, tank), {})
+            QD = r2(INV[label]["QM"].get(b, 0.0)) if len(groups[b]) == 1 else r2(rec.get("QD", 0.0))
+            K = r2(D + E + F + Gv - XS)
+            SYv = r2(QD - K) if QD > 0 else r2(INV[label]["SY"].get(b, 0.0) if len(groups[b]) == 1 else 0.0)
             side_out.append({"tank": tank, "oil": oil, "guns": guns,
-                             "D": D, "E": E, "F": F, "G_total": 0.0,
+                             "D": D, "E": E, "F": F, "G_total": Gv,
                              "J_total": Jt, "K": K, "XS": XS, "QD": QD, "SY": SYv,
                              "E_today": E_today,
                              "L": 0.0, "M": None})
         result["sides"][label] = side_out
-
-    # ---- 6) 站方确认覆盖（station_overrides.json，按会计月生效） ----
-    ov_path = Path(__file__).with_name("station_overrides.json")
-    if ov_path.exists():
-        try:
-            ov_all = json.loads(ov_path.read_text(encoding="utf-8"))
-            ov = ov_all.get(station)
-            acct_ym = end_iso[:7]
-            if ov and str(ov.get("acct_month", "")) == acct_ym:
-                result["meta"].setdefault("sources", {})["站方确认值"] = (ov.get("source") or "站方确认") + "；D/E/F/G/枪出 已按站方确认值锁定"
-                locks = {sd: set(str(x) for x in gs) for sd, gs in (ov.get("lock_guns") or {}).items()}
-                for side, arr in result["sides"].items():
-                    for t in arr:
-                        for g in t.get("guns", []):
-                            if str(g.get("gun_no")) in locks.get(side, set()):
-                                g["lockI"] = True
-                        o = (ov.get("tanks") or {}).get(f"{side}|{t['tank']}")
-                        if not o:
-                            continue
-                        if "D" in o: t["D"] = r2(float(o["D"]))
-                        if "E" in o: t["E"] = r2(float(o["E"]))
-                        if "F" in o: t["F"] = r2(float(o["F"]))
-                        if "G" in o:
-                            gv = r2(float(o["G"]))
-                            for g in t.get("guns", []): g["G"] = 0.0
-                            if t.get("guns"): t["guns"][0]["G"] = gv
-                            t["G_total"] = gv
-                        if "J" in o:
-                            target = r2(float(o["J"]))
-                            cur = r2(sum(float(g.get("J", 0.0)) for g in t.get("guns", [])))
-                            delta = r2(target - cur)
-                            if abs(delta) >= 0.005:
-                                # 差额优先放在未锁定的有效枪上（H 反向微调），流水覆盖 I 后 J 仍精确等于目标
-                                cands = [g for g in t.get("guns", []) if not g.get("lockI") and abs(float(g.get("J", 0.0))) > 0.001]
-                                if not cands:
-                                    cands = [g for g in t.get("guns", []) if abs(float(g.get("J", 0.0))) > 0.001] or t.get("guns", [])[:1]
-                                g0 = cands[0]
-                                g0["H"] = r2(float(g0["H"]) - delta)
-                                g0["J"] = r2(float(g0["I"]) - float(g0["H"]))
-                            for g in t.get("guns", []):
-                                g["J"] = r2(float(g["I"]) - float(g["H"]))
-                            t["J_total"] = r2(sum(float(g["J"]) for g in t.get("guns", [])))
-                        Gt = r2(sum(float(g.get("G", 0.0)) for g in t.get("guns", [])))
-                        if t.get("J_total") is not None:
-                            t["XS"] = t["J_total"]
-                        t["K"] = r2(float(t["D"]) + float(t["E"]) + float(t["F"]) + Gt - float(t.get("XS", 0.0)))
-                        if t.get("QD"):
-                            t["SY"] = r2(float(t["QD"]) - t["K"])
-                        print(f"[站方覆盖] {side} {t['tank']}: D={t['D']} E={t['E']} F={t['F']} G={Gt} J={t.get('J_total')} K={t['K']}")
-        except Exception as _e:
-            print(f"[WARN] station_overrides.json 应用失败: {_e}")
 
     Path_out = outfile
     open(Path_out, "w", encoding="utf-8").write(json.dumps(result, ensure_ascii=False, indent=2))
