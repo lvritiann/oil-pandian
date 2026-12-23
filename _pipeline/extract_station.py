@@ -25,6 +25,7 @@ except Exception:
 
 import json, subprocess, sys, re, time
 from collections import OrderedDict
+from pathlib import Path
 
 GUN_TANK_FILE = "RXnNR6uh11M8LLF7LLqArxs63HW5mRRGV"
 
@@ -399,6 +400,57 @@ def main():
                              "E_today": E_today,
                              "L": 0.0, "M": None})
         result["sides"][label] = side_out
+
+    # ---- 6) 站方确认覆盖（station_overrides.json，按会计月生效） ----
+    ov_path = Path(__file__).with_name("station_overrides.json")
+    if ov_path.exists():
+        try:
+            ov_all = json.loads(ov_path.read_text(encoding="utf-8"))
+            ov = ov_all.get(station)
+            acct_ym = end_iso[:7]
+            if ov and str(ov.get("acct_month", "")) == acct_ym:
+                result["meta"].setdefault("sources", {})["站方确认值"] = (ov.get("source") or "站方确认") + "；D/E/F/G/枪出 已按站方确认值锁定"
+                locks = {sd: set(str(x) for x in gs) for sd, gs in (ov.get("lock_guns") or {}).items()}
+                for side, arr in result["sides"].items():
+                    for t in arr:
+                        for g in t.get("guns", []):
+                            if str(g.get("gun_no")) in locks.get(side, set()):
+                                g["lockI"] = True
+                        o = (ov.get("tanks") or {}).get(f"{side}|{t['tank']}")
+                        if not o:
+                            continue
+                        if "D" in o: t["D"] = r2(float(o["D"]))
+                        if "E" in o: t["E"] = r2(float(o["E"]))
+                        if "F" in o: t["F"] = r2(float(o["F"]))
+                        if "G" in o:
+                            gv = r2(float(o["G"]))
+                            for g in t.get("guns", []): g["G"] = 0.0
+                            if t.get("guns"): t["guns"][0]["G"] = gv
+                            t["G_total"] = gv
+                        if "J" in o:
+                            target = r2(float(o["J"]))
+                            cur = r2(sum(float(g.get("J", 0.0)) for g in t.get("guns", [])))
+                            delta = r2(target - cur)
+                            if abs(delta) >= 0.005:
+                                # 差额优先放在未锁定的有效枪上（H 反向微调），流水覆盖 I 后 J 仍精确等于目标
+                                cands = [g for g in t.get("guns", []) if not g.get("lockI") and abs(float(g.get("J", 0.0))) > 0.001]
+                                if not cands:
+                                    cands = [g for g in t.get("guns", []) if abs(float(g.get("J", 0.0))) > 0.001] or t.get("guns", [])[:1]
+                                g0 = cands[0]
+                                g0["H"] = r2(float(g0["H"]) - delta)
+                                g0["J"] = r2(float(g0["I"]) - float(g0["H"]))
+                            for g in t.get("guns", []):
+                                g["J"] = r2(float(g["I"]) - float(g["H"]))
+                            t["J_total"] = r2(sum(float(g["J"]) for g in t.get("guns", [])))
+                        Gt = r2(sum(float(g.get("G", 0.0)) for g in t.get("guns", [])))
+                        if t.get("J_total") is not None:
+                            t["XS"] = t["J_total"]
+                        t["K"] = r2(float(t["D"]) + float(t["E"]) + float(t["F"]) + Gt - float(t.get("XS", 0.0)))
+                        if t.get("QD"):
+                            t["SY"] = r2(float(t["QD"]) - t["K"])
+                        print(f"[站方覆盖] {side} {t['tank']}: D={t['D']} E={t['E']} F={t['F']} G={Gt} J={t.get('J_total')} K={t['K']}")
+        except Exception as _e:
+            print(f"[WARN] station_overrides.json 应用失败: {_e}")
 
     Path_out = outfile
     open(Path_out, "w", encoding="utf-8").write(json.dumps(result, ensure_ascii=False, indent=2))
