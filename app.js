@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261223d';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261223e';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -163,6 +163,7 @@ function afterLoad() {
   // 派生数据仍清空：泵码/流水/照片对应具体站与时刻，换站后必须重新导入，不能沿用。
   PUMP_IN = false;
   FLOW_PUMPS = {}; FLOW_TIME = ''; FLOW_SALE_SUMS = {}; FLOW_CUT_TIME = '';
+  FLOW_FILE_NAMES = [];
   FLOW_LAST_TIME = '';   // 换站后流水末笔基准清空，等新站流水导入重新确定
   RAW_FLOW = null;
   PHOTOS = []; RECOG = [];
@@ -425,8 +426,46 @@ function matchFlowStation(account, curStation) {
   else if (/西站|\)西|（西|\(西|加油站西|西服务区/.test(a)) side = '西（南）';
   return side;
 }
+// 兼容部分导出文件 <dimension ref="A1"> 损坏（表头写错范围）：SheetJS 仍读到了全部行，
+// 但若 !ref 只有 A1，sheet_to_json 只会输出 1 行；这里按实际单元格重建范围后再转表。
+function ensureSheetRef(ws) {
+  if (!ws) return;
+  let maxR = -1, maxC = -1;
+  if (Array.isArray(ws)) {                     // dense 模式：ws[行] = [单元格,...]
+    for (let r = 0; r < ws.length; r++) {
+      const row = ws[r]; if (!row) continue;
+      for (let c = 0; c < row.length; c++) {
+        if (row[c] != null) { if (r > maxR) maxR = r; if (c > maxC) maxC = c; }
+      }
+    }
+  } else if (Array.isArray(ws['!data'])) {     // 新版 dense：ws['!data'][行]
+    const d = ws['!data'];
+    for (let r = 0; r < d.length; r++) {
+      const row = d[r]; if (!row) continue;
+      for (let c = 0; c < row.length; c++) {
+        if (row[c] != null) { if (r > maxR) maxR = r; if (c > maxC) maxC = c; }
+      }
+    }
+  } else {                                     // sparse 模式：A1 形式的键
+    for (const k of Object.keys(ws)) {
+      if (k[0] === '!') continue;
+      try {
+        const a = XLSX.utils.decode_cell(k);
+        if (a.r > maxR) maxR = a.r; if (a.c > maxC) maxC = a.c;
+      } catch (e) {}
+    }
+  }
+  if (maxR < 0 || maxC < 0) return;
+  let s = {r: 0, c: 0};
+  try {
+    const cur = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : null;
+    if (cur) { s = cur.s; maxR = Math.max(maxR, cur.e.r); maxC = Math.max(maxC, cur.e.c); }
+  } catch (e) {}
+  ws['!ref'] = XLSX.utils.encode_range({s, e: {r: maxR, c: maxC}});
+}
 function parseFlowWorkbook(wb, curStation, cutTime) {
   const ws = wb.Sheets[wb.SheetNames[0]];
+  ensureSheetRef(ws);
   const rows = XLSX.utils.sheet_to_json(ws, {header:1, raw:false, defval:''});
   const pumps = {};       // "区|N号枪" -> {v, t}
   const saleSums = {};    // "区|N号枪" -> 窗口内逐笔销量合计
@@ -537,56 +576,104 @@ function recalcByAuditTime() {
     if (box && AUDIT_TIME) {
       box.insertAdjacentHTML('beforeend', `<div class="fr-note fr-warn-note">⚠ 本批流水来自预处理 JSON（已按导出时的时刻切片），改盘点时刻不会重取泵码；若需按新时刻 ${esc(AUDIT_TIME)} 取数，请用 流水预处理.bat 重新导出（可填同一时刻）。</div>`);
     }
+  } else if (RAW_FLOW.kind === 'files') {
+    // 多文件合并（可含多站/南北侧）：按新盘点时刻逐文件重取后合并，同枪取时间最新、销量合计累加
+    const merged = computeFlowFromEntries(RAW_FLOW.entries, station, AUDIT_TIME);
+    FLOW_PUMPS = {}; Object.keys(merged.pumps).forEach(k => FLOW_PUMPS[k] = merged.pumps[k].v);
+    FLOW_SALE_SUMS = merged.saleSums || {};
+    FLOW_TIME = AUDIT_TIME || (merged.lastTime || '上传时刻');
+    applyPumpsToData(station);
   }
+}
+
+let FLOW_FILE_NAMES = [];   // 本批导入的流水文件名（支持多个合并）
+
+function flowResultFromJson(j) {
+  const pumps = {}, saleSums = {};
+  Object.keys(j.pumps || {}).forEach(sd => Object.keys(j.pumps[sd]).forEach(gun => {
+    pumps[sd + '|' + gun] = {v: j.pumps[sd][gun], t: ''};
+  }));
+  Object.keys(j.sale_sums || {}).forEach(sd => Object.keys(j.sale_sums[sd]).forEach(gun => {
+    saleSums[sd + '|' + gun] = j.sale_sums[sd][gun];
+  }));
+  return {pumps, lastTime: j.cut_time || '', saleSums};
+}
+function mergeFlowResults(results) {
+  const pumps = {}, saleSums = {}; let lastTime = '';
+  for (const r of results) {
+    Object.keys(r.pumps || {}).forEach(k => {
+      const cur = r.pumps[k], prev = pumps[k];
+      if (!prev || (cur.t && cur.t > (prev.t || '')) || (!prev.t && cur.t)) pumps[k] = cur;
+    });
+    Object.keys(r.saleSums || {}).forEach(k => { saleSums[k] = (saleSums[k] || 0) + Number(r.saleSums[k] || 0); });
+    if (r.lastTime && r.lastTime > lastTime) lastTime = r.lastTime;
+  }
+  return {pumps, lastTime, saleSums};
+}
+function computeFlowFromEntries(entries, station, cutTime) {
+  const results = [];
+  for (const e of entries) {
+    if (e.kind === 'json') results.push(flowResultFromJson(e.j));
+    else results.push(parseFlowWorkbook(e.wb, station, cutTime));
+  }
+  return mergeFlowResults(results);
 }
 
 async function handleFlowFiles(files) {
   if (!DATA) { alert('请先读取抽盘数据（步骤 01）'); return; }
-  const list = $('flowList'), box = $('flowResult');
+  const list = $('flowList');
   const ok = [...files].filter(f => /\.(xlsx|xls|csv|json)$/i.test(f.name));
   if (!ok.length) { alert('请选择消费记录流水或预处理 JSON（.xlsx .xls .csv .json）'); return; }
   const station = DATA.meta.station_name || DATA.meta.station || '';
-  const f = ok[0];
-  list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <span style="color:#FFA11B">解析中…</span></div>`;
-  try {
-    // 分支一：预处理小软件导出的 JSON（大文件走这条；已按盘点时刻取好泵码）
+  list.innerHTML = ok.map(f => `<div class="file-item">📄 ${esc(f.name)} <span style="color:#FFA11B">解析中…</span></div>`).join('');
+  const entries = [], errs = [];
+  for (const f of ok) {
     if (/\.json$/i.test(f.name)) {
-      const j = JSON.parse(await f.text());
-      if (j.kind !== 'pandian_pump' || !j.pumps) throw new Error('不是有效的泵码预处理 JSON');
-      RAW_FLOW = {kind:'json', j};   // 缓存，供改盘点时刻后复用
-      adoptFlowLastTime(j.cut_time || '');   // 预处理导出时刻即流水末笔基准
-      FLOW_CUT_TIME = AUDIT_TIME;
-      FLOW_PUMPS = {}; FLOW_SALE_SUMS = {};
-      Object.keys(j.pumps).forEach(sd => {
-        Object.keys(j.pumps[sd]).forEach(gun => { FLOW_PUMPS[sd+'|'+gun] = j.pumps[sd][gun]; });
-      });
-      if (j.sale_sums) Object.keys(j.sale_sums).forEach(sd => {
-        Object.keys(j.sale_sums[sd]).forEach(gun => { FLOW_SALE_SUMS[sd+'|'+gun] = j.sale_sums[sd][gun]; });
-      });
-      FLOW_TIME = FLOW_CUT_TIME ? normTime(FLOW_CUT_TIME) : (j.cut_time || '预处理时刻');
-      applyPumpsToData(station);
-      return;
+      try {
+        const j = JSON.parse(await f.text());
+        if (j.kind !== 'pandian_pump' || !j.pumps) throw new Error('不是有效的泵码预处理 JSON');
+        entries.push({name: f.name, kind: 'json', j});
+      } catch (er) { errs.push(`${f.name}：${er.message || er}`); }
+    } else {
+      if (f.size > 12 * 1024 * 1024) { errs.push(`${f.name} 超过 12MB，浏览器会卡死，请先用「流水预处理.bat」处理成 JSON 再拖入`); continue; }
+      try {
+        const wb = XLSX.read(await f.arrayBuffer(), {type:'array', cellDates:false, dense:true});
+        entries.push({name: f.name, kind: 'xlsx', wb});
+      } catch (er) { errs.push(`${f.name} 解析失败：${er.message || er}`); }
     }
-    // 分支二：浏览器直接解析流水（12MB 内）
-    if (f.size > 12 * 1024 * 1024) {
-      list.innerHTML = `<div class="file-item">❌ ${esc(f.name)} 超过 12MB，浏览器会卡死。请先用「流水预处理.bat」小软件处理成 JSON 再拖入。</div>`;
-      return;
+  }
+  try {
+    if (!entries.length) throw new Error(errs.join('；') || '没有可解析的流水文件');
+    // 先按油站标签列（U 结算账户 / AB 商户名称）逐文件识别分区，再取全部流水最晚一笔作基准时刻
+    const baseResults = [], validEntries = [], fileInfos = [];
+    for (const e of entries) {
+      try {
+        const r = e.kind === 'json' ? flowResultFromJson(e.j) : parseFlowWorkbook(e.wb, station, '');
+        const sides = [...new Set(Object.keys(r.pumps).map(k => k.split('|')[0]))];
+        if (!sides.length) throw new Error('未找到含本站（' + station + '）油站标签的记录');
+        baseResults.push(r); validEntries.push(e);
+        fileInfos.push({name: e.name, sides, count: Object.keys(r.pumps).length});
+      } catch (er2) { errs.push(`${e.name}：${er2.message || er2}`); }
     }
-    const buf = await f.arrayBuffer();
-    const wb = XLSX.read(buf, {type:'array', cellDates:false, dense:true});
-    RAW_FLOW = {kind:'xlsx', wb};   // 缓存原始 workbook，供改盘点时刻后重新按新时刻取数
-    // ★ 先不截断求流水末笔时间 T，自动回填为盘点时刻；若页面已人工修正则保留其设定
-    const full = parseFlowWorkbook(wb, station, '');
-    adoptFlowLastTime(full.lastTime);
+    if (!validEntries.length) throw new Error('没有可识别本站（' + station + '）的流水文件');
+    const baseline = mergeFlowResults(baseResults);
+    if (baseline.lastTime) adoptFlowLastTime(baseline.lastTime);
     FLOW_CUT_TIME = AUDIT_TIME;
-    const {pumps, lastTime, saleSums} = parseFlowWorkbook(wb, station, FLOW_CUT_TIME);
-    if (!Object.keys(pumps).length) throw new Error('流水中未找到本站（'+station+'）在盘点时刻前的有效枪号记录，请确认时刻/文件');
-    FLOW_PUMPS = {}; Object.keys(pumps).forEach(k => FLOW_PUMPS[k]=pumps[k].v);
-    FLOW_SALE_SUMS = saleSums || {};
-    FLOW_TIME = FLOW_CUT_TIME ? normTime(FLOW_CUT_TIME) : (lastTime || '上传时刻');
+    // 按最终盘点时刻逐文件解析后合并：同枪取时间最新一笔；销量校验合计累加
+    const merged = computeFlowFromEntries(validEntries, station, FLOW_CUT_TIME);
+    if (!Object.keys(merged.pumps).length) throw new Error('流水中未找到本站（' + station + '）在盘点时刻前的有效枪号记录，请确认时刻/文件');
+    RAW_FLOW = (validEntries.length === 1 && validEntries[0].kind === 'json')
+      ? {kind:'json', j: validEntries[0].j}
+      : {kind:'files', entries: validEntries};
+    FLOW_FILE_NAMES = fileInfos;
+    FLOW_PUMPS = {}; Object.keys(merged.pumps).forEach(k => FLOW_PUMPS[k] = merged.pumps[k].v);
+    FLOW_SALE_SUMS = merged.saleSums || {};
+    FLOW_TIME = FLOW_CUT_TIME ? normTime(FLOW_CUT_TIME) : (merged.lastTime || '上传时刻');
     applyPumpsToData(station);
+    if (errs.length) list.innerHTML += errs.map(e => `<div class="file-item">❌ ${esc(e)}</div>`).join('');
   } catch (er) {
-    list.innerHTML = `<div class="file-item">❌ ${esc(f.name)} 解析失败：${esc(er.message||er)}</div>`;
+    list.innerHTML = errs.map(e => `<div class="file-item">❌ ${esc(e)}</div>`).join('') +
+      `<div class="file-item">❌ 解析失败：${esc(er.message || er)}</div>`;
   }
 }
 function applyPumpsToData(station) {
@@ -636,7 +723,13 @@ function applyPumpsToData(station) {
     ${wrapList.length?`<div class="fr-note">补齐明细（表盘原值 + N×10⁶）：${wrapList.join('、')}</div>`:''}
     ${warnList.length?`<div class="fr-note fr-warn-note">⚠ 枪出与销量合计偏差超阈值（|差|&gt;2L 或 &gt;0.5%），仅提示复核、未改数字：${warnList.join('；')}</div>`:''}
     <div class="fr-note">期末泵码 = 盘点时刻前最后一笔有效表盘值；倒挂时自动补齐百万位再算枪出。枪出 / 账面结存 / 盈亏已重算，下方抽盘表同步刷新。</div>`;
-  list.innerHTML = `<div class="file-item">📄 ${esc(FLOW_CUT_TIME?'盘点时刻 '+normTime(FLOW_CUT_TIME):'流水')} <span style="color:#3ECF8E">✓ 已取泵码</span></div>`;
+  list.innerHTML = (FLOW_FILE_NAMES.length
+    ? FLOW_FILE_NAMES.map(f => {
+        const nm = typeof f === 'string' ? f : f.name;
+        const info = typeof f === 'string' ? '' : `${(f.sides || []).map(zoneLabel).join('+')}${f.count ? ' ' + f.count + '枪' : ''}`;
+        return `<div class="file-item">📄 ${esc(nm)}${info ? ` <span style="color:#7DD3FC">[${esc(info)}]</span>` : ''} <span style="color:#3ECF8E">✓ 已取泵码</span></div>`;
+      }).join('')
+    : `<div class="file-item">📄 ${esc(FLOW_CUT_TIME?'盘点时刻 '+normTime(FLOW_CUT_TIME):'流水')} <span style="color:#3ECF8E">✓ 已取泵码</span></div>`);
   // 期末数据此刻才生效：点亮盘点时刻，重算仪表盘/卡片/抽盘表（保留液位仪已填的 L）
   PUMP_IN = true;
   showDataNote(DATA.meta || {});
@@ -1151,7 +1244,7 @@ async function loadSnapshot(code) {
     const atEl = $('auditTime'); if (atEl) atEl.value = AUDIT_TIME.replace(' ', 'T');
 
     // 2) 注入流水末笔泵码 → 复用页面既有的 FLOW_PUMPS + 倒挂补齐逻辑
-    FLOW_PUMPS = {}; FLOW_SALE_SUMS = {};
+    FLOW_PUMPS = {}; FLOW_SALE_SUMS = {}; FLOW_FILE_NAMES = [];
     Object.keys(snap.pumps || {}).forEach(k => FLOW_PUMPS[k] = snap.pumps[k]);
     FLOW_CUT_TIME = AUDIT_TIME;
     applyPumpsToData(station);   // 内部完成倒挂补齐、PUMP_IN=true、renderDash/renderTree/genSheet
