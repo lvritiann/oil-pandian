@@ -61,11 +61,18 @@ def main():
 
     out = HERE.parent / "data" / "pandian_data.json"
     out.parent.mkdir(exist_ok=True)
-    y, mo = acct_of(day)
+    # 顶层日号取"有实际库存数据"各站的实际取数日号最大值，与 meta 一致；
+    # 排除关停站（无 D/E、仅回退参考日号）以免把顶层和页头拉到未结账日。
+    actual_days = [int(d.get("meta", {}).get("snapshot_day", day))
+                   for d in stations.values()
+                   if any(t.get("D", 0) > 0 or t.get("E", 0) > 0
+                          for arr in d.get("sides", {}).values() for t in arr)]
+    eff_day = max(actual_days) if actual_days else day
+    y, mo = acct_of(eff_day)
     payload = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M"),
         "acct_month": f"{y:04d}-{mo:02d}",
-        "snapshot_day": day,
+        "snapshot_day": eff_day,
         "stations": stations,
     }
     out.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
