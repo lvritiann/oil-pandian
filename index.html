@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>高速延长成品油月度抽盘</title>
-<link rel="stylesheet" href="style.css?v=20261218i">
+<link rel="stylesheet" href="style.css?v=20261223b">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
@@ -90,12 +90,12 @@
       <div class="ab-ico">🕐</div>
       <div class="ab-main">
         <div class="ab-title">统一盘点时刻 <span class="ab-scope">全站通用</span></div>
-        <div class="ab-desc">流水取此刻<b>之前</b>每支枪最后一笔有效泵码；液位仪读数归属此刻。液位仪自带时间与流水导出时间常有偏差，一律以此时刻为准做平衡。</div>
+        <div class="ab-desc">导入流水后自动取<b>最后一笔交易时间</b>作盘点时刻；若手动调整，视为对流水与拍照时刻的人工修正，按修正时刻重取泵码。液位仪读数归属此刻。</div>
       </div>
       <div class="ab-input">
         <input type="datetime-local" step="1" id="auditTime" aria-label="统一盘点时刻">
       </div>
-      <div class="ab-state" id="auditState">未设定 · 流水默认取末笔时刻</div>
+      <div class="ab-state" id="auditState">待导入流水 · 自动取流水最后一笔交易时间作盘点时刻</div>
     </div>
 
     <div class="card-body upload-grid">
@@ -181,6 +181,6 @@
   </div>
 </details>
 
-<script src="app.js?v=20261218i"></script>
+<script src="app.js?v=20261223b"></script>
 </body>
 </html>
