@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>高速延长成品油月度抽盘</title>
-<link rel="stylesheet" href="style.css?v=20261223d">
+<link rel="stylesheet" href="style.css?v=20261223e">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
@@ -131,8 +131,8 @@
         </div>
         <div class="dropzone" id="flowDrop">
           <div class="dz-big">拖到这里</div>
-          <div class="dz-hint">或点击选择 · 流水 .xlsx/.csv（≤12MB）· 预处理 .json</div>
-          <input type="file" id="flowFile" accept=".xlsx,.xls,.csv,.json" hidden>
+          <div class="dz-hint">或点击选择 · 流水 .xlsx/.csv（≤12MB）· 预处理 .json · 支持一次选多个自动合并</div>
+          <input type="file" id="flowFile" accept=".xlsx,.xls,.csv,.json" multiple hidden>
         </div>
         <div id="flowList" class="file-list"></div>
         <div id="flowResult" class="flow-result" style="display:none"></div>
@@ -181,6 +181,6 @@
   </div>
 </details>
 
-<script src="app.js?v=20261223d"></script>
+<script src="app.js?v=20261223e"></script>
 </body>
 </html>
