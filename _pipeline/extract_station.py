@@ -223,12 +223,14 @@ def main():
         CLOSED_DAY[label] = str(inv.get((tag_row, 0), "")).strip() if rows else ""
     print(f"[库存日报] 已结账日 西南末日={CLOSED_DAY['西（南）']} 东北末日={CLOSED_DAY['东（北）']} (未结账日期末=0已跳过)")
 
-    # ---- 4) 逐罐实际值（用户拍板：不做加权分摊，直接用实际）----
-    # 同油品多罐时每罐直接取实际台账：
-    #   D  = V20 罐表该罐首日期初 col9（缺失/为0时回退前一日期末账面 col10）
-    #   E  = 收油统计表该罐「卸入罐号」入库体积逐笔合计（收油表缺该罐时回退 V20 罐表 col8）
+    # ---- 4) 逐罐实际值（用户铁律：绝不均分、绝不反推，一律取逐罐实际数）----
+    # 同一侧同一油品有多罐时，每罐各自取自身实际台账，不做任何比例分摊/均分：
+    #   D  = 日报期初总额为基准，多罐组用 V20 罐表逐罐期初 col9 与日报「核对/校正」后匹配到罐（合计恒等日报）
+    #   E  = 收油统计表该罐「卸入罐号」入库体积逐笔合计（实际入库数量；收油表缺该罐时回退 V20 罐表 col8 逐罐进货）
+    #   E_today = 收油统计表「当日(end_iso)」该罐入库合计（回退 V20 罐表 col8 当日值）
+    #   G  = 日报回罐表本月累计（按油品，多罐组按各罐实际入库体积配比，不搞均分）
     #   XS = V20 罐表该罐累计当日销售 col1；QD = V20 罐表该罐末日实际库存 col3
-    #   单罐油品（该侧该油品只有 1 个罐）直接取日报 sheet14 该侧该油品实际值。
+    #   单罐油品（该侧该油品只有 1 个罐）同样走该罐实际数。
     # ★ 三个已踩的坑：
     #   1) sheet 命名两套：南站/北站（南沙等）与 西站/东站（天汉水城等 10 站）→ 必须多前缀匹配。
     #   2) 表尾有「汇总」行 + 固定行号 339 只对应 2026-11-26 开月 → 必须按日期列(col0)定位区间。
@@ -320,9 +322,11 @@ def main():
         f"{lab[:2]}{t} D={tank_actual[(lab, t)]['D']} E20={tank_actual[(lab, t)]['E_v20']}"
         for lab, mp in sides.items() for t in mp))
 
-    # 4b) 收油统计表逐笔入库：按「卸入罐号」归集到罐（cols: 0日期 1油品 7入库体积 10卸入罐号）
+    # 4b) 收油统计表逐笔入库：按「卸入罐号」归集到罐（cols: 0日期 1油品 2供油单位 7入库体积 10卸入罐号）
+    #   ★ 「油站调拨」记录不算进货：日报 sheet14 另有调拨列(F)已计一次，若这里再计会重复加账（照金 12-17 南3 5696.91 实测踩到）
     sy_by_code, sy_today_by_code = {}, {}
-    sy_window_rows = 0
+    sy_skip_by_code = {}
+    sy_window_rows = sy_skip_tx = 0
     sy_name = next((nm for nm in sheet_by_name if "收油" in nm), None)
     if sy_name:
         sy_sid = sheet_by_name[sy_name]
@@ -338,11 +342,17 @@ def main():
                 if not code:
                     continue
                 vol = num(M.get((r, 7), ""))
+                supplier = str(M.get((r, 2), "")).strip()
+                if "调拨" in supplier:
+                    sy_skip_tx += 1
+                    sy_skip_by_code[code] = sy_skip_by_code.get(code, 0.0) + vol
+                    print(f"[收油表] 跳过调拨记录 {ds[:10]} {code} {supplier} 入库={vol}（已计入日报调拨F列）")
+                    continue
                 sy_window_rows += 1
                 sy_by_code[code] = sy_by_code.get(code, 0.0) + vol
                 if ds[:10] == end_iso:
                     sy_today_by_code[code] = sy_today_by_code.get(code, 0.0) + vol
-    print(f"[收油表] 区间 {start_iso}..{end_iso} 记录 {sy_window_rows} 条，按罐合计: " +
+    print(f"[收油表] 区间 {start_iso}..{end_iso} 记录 {sy_window_rows} 条(跳过调拨{sy_skip_tx}条)，按罐合计: " +
           ", ".join(f"{k}={r2(v)}" for k, v in sorted(sy_by_code.items())))
 
     # 4c) 日报月报 sheet10「回罐」：本月累计（合计行按 西/南站、东/北站 分侧，按油品分列）
@@ -365,19 +375,21 @@ def main():
     except Exception as _e:
         print(f"[WARN] 回罐表读取失败，按 0 处理: {_e}")
 
-    # ---- 5) 组装：日报口径为准；多罐组按实际来源比例拆到罐，合计恒等日报 ----
-    #   期初 D：一律取日报库存日报期初；多罐组按 V20 罐表逐罐期初比例拆分
-    #   进货 E：一律取日报本期进货；多罐组按收油统计表实际入库体积(卸入罐号)比例拆分
-    #   回罐 G：取日报回罐表本月累计（按油品）；多罐组按实际入库比例分摊
+    # ---- 5) 组装（铁律：进货直取实际入库、期初以日报为准用V20逐罐核对校正、全程不做任何均分）----
+    #   期初 D：日报期初总额为基准；多罐组用 V20 罐表逐罐期初(col9)核对校正后匹配到罐（合计恒等日报）
+    #   进货 E：直取收油统计表按「卸入罐号」逐罐实际入库体积（不按日报总额分摊、不反推、不均分）
+    #   当日进货 E_today：同上，仅取 end_iso 当天的逐罐入库
+    #   调拨 F：日报调拨(按油品)；多罐组按各罐实际入库体积配比
+    #   回罐 G：日报回罐表本月累计(按油品)；多罐组按各罐实际入库体积配比
     #   枪出 J：按泵码 I−H；账面 K = D+E+F+G−ΣJ
     oil_bucket = lambda o: "-10#" if str(o).startswith("-") else o   # -20#/-10# 归日报负号柴油列
     result = {"meta": {"station": station, "snapshot_day": actual_day,
                        "data_note": "",   # 抽盘随时抽取，不预设请求日号、不报"未填报"告警
                        "sources": {"枪罐映射": "枪罐对应表",
                                    "泵码": "日报月报sheet1(截至日号%s；页面导入流水后按末笔时刻重取)" % actual_day,
-                                   "期初+进货": "期初=日报本期期初(多罐组用优化版V20罐表逐罐期初col9匹配反推)；进货=日报本期进货(多罐组按优化版V20收油统计表逐罐入库体积比例反推，合计恒等日报)；回罐=日报月报sheet10回罐本月累计(按油品，多罐组分摊)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
+                                   "期初+进货": "期初=日报本期期初(多罐组用优化版V20罐表逐罐期初col9核对校正匹配到各罐，合计恒等日报，不均分)；进货=优化版V20收油统计表按「卸入罐号」逐罐实际入库体积直接取数(不按日报总额分摊、不反推、不均分；缺该罐记录时回退V20罐表col8逐罐进货，并扣掉已计入调拨F的调拨量)；回罐=日报月报sheet10回罐本月累计(按油品)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
                                    "账面算法": "纯四数口径(J=泵码I-H,账面K=期初D+进货E+调拨F+回罐G-ΣJ,损益M=液位仪L-K);系统不自动修正,当天进货晚于抽盘时刻时由操作员在页面【入库核对】逐笔手动剔除当天进货",
-                                   "V20": "多罐组期初/进货以优化版V20逐罐值匹配日报总额反推(合计恒等日报，不均分)；多罐组期末实际库存取V20逐罐实际库存"}},
+                                   "V20": "期初以日报为准、用优化版V20逐罐期初核对校正；进货直取优化版V20收油统计表逐罐实际入库(不均分)；多罐组期末实际库存取V20逐罐实际库存"}},
               "sides": {}}
     for label, mapping in sides.items():
         groups = {}
@@ -387,42 +399,65 @@ def main():
         for b, ts in groups.items():
             recs = [tank_actual.get((label, t), {}) for t in ts]
             codes = [tank_code.get((label, t), "") for t in ts]
+            # 各罐实际入库（收油表按卸入罐号；无记录回退 V20 罐表 col8 逐罐进货）—— 直取，不分摊
+            E_actual = []
+            for c, rec in zip(codes, recs):
+                if c in sy_by_code:
+                    v = sy_by_code[c]
+                else:
+                    # 收油表无该罐有效记录 → 回退 V20 罐表 col8 当日进货，并扣掉同罐被跳过的调拨量(避免与F双计)
+                    v = max(0.0, rec.get("E_v20", 0.0) - sy_skip_by_code.get(c, 0.0))
+                E_actual.append(r2(v))
+            Et_actual = []
+            for c, rec in zip(codes, recs):
+                if c in sy_today_by_code:
+                    vt = sy_today_by_code[c]
+                else:
+                    vt = max(0.0, rec.get("E_today_v20", 0.0) - sy_skip_by_code.get(c, 0.0))
+                Et_actual.append(r2(vt))
+            # 回罐 G / 调拨 F 多罐配比权重 = 各罐实际入库体积（不搞均分）
             w_sy = [sy_by_code.get(c, 0.0) for c in codes]
             if sum(w_sy) <= 0:
                 w_sy = [rec.get("E_v20", 0.0) for rec in recs]
-            w_e = w_sy if sum(w_sy) > 0 else [1.0] * len(ts)
-            w_d = [rec.get("D", 0.0) for rec in recs]
-            if sum(w_d) <= 0:
-                w_d = [1.0] * len(ts)
+            w_fg = w_sy if sum(w_sy) > 0 else None
             D_tot = r2(INV[label]["D"].get(b, 0.0))
             E_tot = r2(INV[label]["E"].get(b, 0.0))
             Et_tot = r2(INV[label]["E_today"].get(b, 0.0))
             F_tot = r2(INV[label]["F"].get(b, 0.0))
             G_tot = r2(hui.get(label, {}).get(b, 0.0))
-            # ★ 期初 D：日报期初总额定死；多罐组用「优化版V20罐表逐罐期初(col9)」与日报匹配反推
-            #   （每罐 = 日报组期初 × 该罐V20期初占比；不再均分，合计恒等日报）
+            # ★ 期初 D：日报期初总额定死；多罐组用「优化版V20罐表逐罐期初(col9)」核对校正后匹配到罐
+            #   （合计恒等日报；不做均分；V20 逐罐期初缺失时才改以 V20 逐罐实际库存 QD 作匹配权重）
             n = len(ts)
             d_use = [rec.get("D", 0.0) for rec in recs]
-            d_sum = sum(d_use)
             if D_tot > 0:
-                if d_sum > 0:
+                if sum(d_use) <= 0:
+                    d_use = [rec.get("QD", 0.0) for rec in recs]
+                    print(f"[期初核对] {label} {b} V20逐罐期初缺失，改以V20逐罐实际库存作匹配权重，日报期初={D_tot}")
+                if sum(d_use) > 0:
                     d_alloc = alloc_amounts(D_tot, d_use)
                     if n > 1:
-                        print(f"[期初反推] {label} {b} 日报期初={D_tot} 按V20逐罐期初{[round(x,2) for x in d_use]}占比 → {d_alloc}")
+                        print(f"[期初核对] {label} {b} 日报期初={D_tot} 以V20逐罐期初{[round(x,2) for x in d_use]}匹配 → {d_alloc}")
                 else:
-                    d_alloc = alloc_amounts(D_tot, [1.0] * n)
-                    print(f"[期初兜底] {label} {b} V20期初全缺/为0 → 均分兜底")
+                    d_alloc = [0.0] * n
+                    print(f"[期初告警] {label} {b} 日报期初={D_tot} 但V20无逐罐数据可核对，置0待人工核")
             else:
                 d_alloc = [0.0] * n
-            e_alloc = alloc_amounts(E_tot, w_e)
-            et_alloc = alloc_amounts(Et_tot, w_e)
-            f_alloc = alloc_amounts(F_tot, w_e) if F_tot else [0.0] * len(ts)
-            g_alloc = alloc_amounts(G_tot, w_e) if G_tot else [0.0] * len(ts)
+            def fg_split(tot, tag):
+                if not tot:
+                    return [0.0] * n
+                if n == 1:
+                    return [r2(tot)]          # 单罐直取，无需配比
+                if w_fg is None:
+                    return [0.0] * n
+                return alloc_amounts(tot, w_fg)
+            f_alloc = fg_split(F_tot, "F")
+            g_alloc = fg_split(G_tot, "G")
             for i, t in enumerate(ts):
-                split[t] = {"D": d_alloc[i], "E": e_alloc[i], "E_today": et_alloc[i],
+                split[t] = {"D": d_alloc[i], "E": E_actual[i], "E_today": Et_actual[i],
                             "F": f_alloc[i], "G": g_alloc[i]}
-            if len(ts) > 1:
-                print(f"[拆分] {label} {b} 优化版期初={d_alloc} 日报进货={E_tot}→{[x for x in e_alloc]} 回罐={G_tot}→{[x for x in g_alloc]}")
+            if n > 1 or abs(sum(E_actual) - E_tot) > 0.01:
+                print(f"[取数核对] {label} {b} 期初(日报总额{D_tot})=%s 进货实际入库=%s(Σ%s) 日报进货=%s 差额=%+.2f 回罐=%s" % (
+                    d_alloc, E_actual, r2(sum(E_actual)), E_tot, r2(sum(E_actual) - E_tot), g_alloc))
         side_out = []
         for tank, info in mapping.items():
             oil = info["oil"]; b = oil_bucket(oil)
