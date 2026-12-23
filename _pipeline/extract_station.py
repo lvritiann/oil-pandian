@@ -405,6 +405,46 @@ def main():
     else:
         print("[WARN] 未传 V2 file_id，进货E回退优化版V20收油表/罐表逐罐值")
 
+    # 4b-3) V2 罐表逐罐实测（Vt）：期初库存 col10(起始日行) / 实际库存 col3(末日行)
+    #       V2 罐表每罐一 sheet，sheet 内 (0,1) 单元即罐码（东1/西1…）
+    #       ★ V2 逐罐期初合计 == 日报期初（天汉实测 西 42,120+40,558+42,089=124,767；东 30,422+38,688+17,587=86,697，
+    #         其中 42120/42089 正是天汉站方反馈的数字）
+    v2_tank = {}
+    if v2:
+        try:
+            v2_all = cli_json(["kdocs-cli", "sheet", "get-sheets-info", "--file-id", v2])
+            for s0 in v2_all["detail"]["sheetsInfo"]:
+                nm0, sid0 = s0["sheetName"], s0["sheetId"]
+                if ("罐" not in nm0) or ("损溢" in nm0) or ("报告" in nm0) or ("说明" in nm0) or ("工作台" in nm0) or ("收油" in nm0):
+                    continue
+                try:
+                    hd = read_range(v2, sid0, 0, 1, 0, 3)
+                    tcode = str(hd.get((0, 1), "")).replace(" ", "").strip()
+                    if not tcode:
+                        continue
+                    Mt = read_range(v2, sid0, 0, 520, 0, 11)
+                    d0, qd0 = 0.0, 0.0
+                    for r in range(5, 520):
+                        ds = str(Mt.get((r, 0), "")).strip().replace("/", "-")
+                        mm = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", ds)
+                        if not mm:
+                            continue
+                        iso = "%s-%02d-%02d" % (mm.group(1), int(mm.group(2)), int(mm.group(3)))
+                        if iso == start_iso:
+                            d0 = num(Mt.get((r, 10), ""))
+                        if start_iso <= iso <= end_iso:
+                            q = num(Mt.get((r, 3), ""))
+                            if q > 0:
+                                qd0 = q
+                    if d0 > 0 or qd0 > 0:
+                        v2_tank[tcode] = {"D": r2(d0), "QD": r2(qd0)}
+                except Exception as _et:
+                    print(f"[V2罐表] {nm0} 读取失败: {_et}")
+            print("[V2罐表] 逐罐实测: " + "; ".join(
+                f"{k} D={v['D']} QD={v['QD']}" for k, v in sorted(v2_tank.items())))
+        except Exception as _e3:
+            print(f"[WARN] V2罐表读取失败: {_e3}")
+
     # 4c) 日报月报 sheet10「回罐」：本月累计（合计行按 西/南站、东/北站 分侧，按油品分列）
     #     列：col2=-10#、col3=0#、col4=92#、col5=95#（行4/5为合计行）
     hui = {label: {} for label in sides}
@@ -437,9 +477,9 @@ def main():
                        "data_note": "",   # 抽盘随时抽取，不预设请求日号、不报"未填报"告警
                        "sources": {"枪罐映射": "枪罐对应表",
                                    "泵码": "日报月报sheet1(截至日号%s；页面导入流水后按末笔时刻重取)" % actual_day,
-                                   "期初+进货": "期初=日报本期期初(多罐组用优化版V20罐表逐罐期初col9核对校正匹配到各罐，合计恒等日报，不均分)；进货=在线填报工具V2《收油统计表》按「卸入罐号」逐罐实测入库体积Vt(列16=卸后−卸前，未换算20℃，合计=日报)直接取数(不按日报总额分摊、不反推、不均分；缺该罐记录时依次回退优化版V20收油表H列/V20罐表col8逐罐进货，并扣掉已计入调拨F的调拨量)；回罐=日报月报sheet10回罐本月累计(按油品)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
+                                   "期初+进货": "期初=在线填报工具V2罐表逐罐期初(列10，实测Vt，与日报期初合计一致，天汉西 42120/40558/42089=124767)；V2缺该组时退回日报期初按优化版V20逐罐期初col9核对匹配(不均分)；进货=在线填报工具V2《收油统计表》按「卸入罐号」逐罐实测入库体积Vt(列16=卸后−卸前，未换算20℃，合计=日报)直接取数(不按日报总额分摊、不反推、不均分；缺该罐记录时依次回退优化版V20收油表H列/V20罐表col8逐罐进货，并扣掉已计入调拨F的调拨量)；回罐=日报月报sheet10回罐本月累计(按油品)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
                                    "账面算法": "纯四数口径(J=泵码I-H,账面K=期初D+进货E+调拨F+回罐G-ΣJ,损益M=液位仪L-K);系统不自动修正,当天进货晚于抽盘时刻时由操作员在页面【入库核对】逐笔手动剔除当天进货",
-                                   "V20": "期初以日报为准、用优化版V20逐罐期初核对校正；进货直取在线填报工具V2《收油统计表》逐罐实测Vt入库(不均分，优先)，缺记录回退优化版V20收油表H列；多罐组期末实际库存取V20逐罐实际库存"}},
+                                   "V20": "期初以日报为准、用优化版V20逐罐期初核对校正；进货直取在线填报工具V2《收油统计表》逐罐实测Vt入库(不均分，优先)，缺记录回退优化版V20收油表H列；期末实际库存优先取V2罐表逐罐实际库存(列3,实测Vt)，缺则回退V20逐罐实际库存"}},
               "sides": {}}
     for label, mapping in sides.items():
         groups = {}
@@ -495,11 +535,17 @@ def main():
                     print(f"[进货告警] {label} {b} 日报Vt={E_tot} 比V2收油表{E_sum0}多{gap_e}，无V20迟到记录可匹配，保持V2实测值")
             # 回罐 G / 调拨 F 多罐配比权重 = 各罐实际入库体积（不搞均分）
             w_fg = E_actual if sum(E_actual) > 0 else None
-            # ★ 期初 D：日报期初总额定死；多罐组用「优化版V20罐表逐罐期初(col9)」核对校正后匹配到罐
-            #   （合计恒等日报；不做均分；V20 逐罐期初缺失时才改以 V20 逐罐实际库存 QD 作匹配权重）
+            # ★ 期初 D（全部按实测 Vt）：
+            #   1) 首选 V2 罐表逐罐期初（col10，实测 Vt）；当该组 V2 逐罐期初合计 == 日报期初（±1L）→ 直接采用；
+            #   2) V2 缺该组时，才退回「日报期初总额按优化版 V20 逐罐期初(col9) 匹配核对」分摊（不均分）
             n = len(ts)
+            d_v2 = [v2_tank.get(c, {}).get("D", 0.0) for c in codes]
+            d_sum2 = r2(sum(d_v2))
             d_use = [rec.get("D", 0.0) for rec in recs]
-            if D_tot > 0:
+            if D_tot > 0 and abs(d_sum2 - D_tot) <= 1.0 and d_sum2 > 0:
+                d_alloc = list(d_v2)
+                print(f"[期初V2] {label} {b} 日报期初={D_tot} = V2逐罐期初{d_v2} → 直取(Vt)")
+            elif D_tot > 0:
                 if sum(d_use) <= 0:
                     d_use = [rec.get("QD", 0.0) for rec in recs]
                     print(f"[期初核对] {label} {b} V20逐罐期初缺失，改以V20逐罐实际库存作匹配权重，日报期初={D_tot}")
@@ -545,7 +591,12 @@ def main():
             # 销售 XS 统一用泵码枪出 ΣJ（账面 K 同口径）
             XS = r2(Jt)
             rec = tank_actual.get((label, tank), {})
-            QD = r2(INV[label]["QM"].get(b, 0.0)) if len(groups[b]) == 1 else r2(rec.get("QD", 0.0))
+            # 期末实际库存 QD：优先 V2 罐表逐罐实际库存(实测 Vt)；缺失才回退 日报期末(单罐)/V20实际库存(多罐)
+            qd_v2 = r2(v2_tank.get(tank_code.get((label, tank), ""), {}).get("QD", 0.0))
+            if qd_v2 > 0:
+                QD = qd_v2
+            else:
+                QD = r2(INV[label]["QM"].get(b, 0.0)) if len(groups[b]) == 1 else r2(rec.get("QD", 0.0))
             K = r2(D + E + F + Gv - XS)
             SYv = r2(QD - K) if QD > 0 else r2(INV[label]["SY"].get(b, 0.0) if len(groups[b]) == 1 else 0.0)
             side_out.append({"tank": tank, "oil": oil, "guns": guns,
