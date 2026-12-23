@@ -2,17 +2,16 @@
 """抽盘数据云端每日刷新入口（GitHub Actions 调用）。
 
 流程：
-  1) 算当天会计月日号（26→次月，1~25→本月；日号=日历日）
-  2) extract_all.py  <日号>   抓金山 15 站泵码/库存 → <站>_pandian.json
-  3) build_data.py   <日号>   聚合成 data/pandian_data.json
+  1) 算参考日号（仅用于会计月定位/关停站回退，不是"请求日号"）
+  2) extract_all.py  <参考日号>  抓金山 15 站，各站锚定真实已结账日 + 有效泵码块 → <站>_pandian.json
+  3) build_data.py   <参考日号>  聚合成 data/pandian_data.json
   4) gh_put.py                推 data/pandian_data.json 到 GitHub（Pages 自动更新）
 
-日号规则（与 extract_station.py 的 acct_seq 保持一致）：
-  会计月 = 26日~次月25日。日号直接取"日历日"(1~31)：
-  - 1~25 属本月会计月，日号 = 日历日；
-  - 26~31 属次月会计月，日号 = 日历日（extract_station 用 (day-26)%30 定位罐表行）。
-  extract_station.py 内部会探测日报 sheet1 真实日号块，找不到就回退到最新可用日并标注，
-  所以这里直接传日历日即可，绝不伪造数据。
+抽盘口径（用户 2026-12-23 拍板）：
+  抽盘随时发起，盘点时刻 = 流水最后一笔交易时间（页面可人工修正）。
+  日报不预设"请求日号"、不限定"末结账日"：extract_station.py 按 sheet14 真实已结账日 + sheet1 有效泵码块定锚，
+  D/E/F/QD/SY 取截至该日的逐日累计；页面导入流水后按末笔时刻重取泵码并重算。
+  这里传的日历日只作会计月定位参考，绝不伪造数据、也不报"未填报"告警。
 
 依赖：kdocs-cli 已安装且已 auth set-token；GITHUB_TOKEN 环境变量（gh_put 用）。
 """
@@ -44,14 +43,14 @@ def run(cmd, **kw):
 
 
 def audit_day():
-    """当天会计月日号 = 日历日（1~31）。"""
+    """会计月定位参考日号（非请求日号）；实际取数日号由 extract_station 扫描在线最新可用日决定。"""
     return datetime.datetime.now().day
 
 
 def main():
     day = str(audit_day())
     print("=" * 60, flush=True)
-    print(f"抽盘数据云端刷新 · 自动日号={day} · {datetime.datetime.now()}", flush=True)
+    print(f"抽盘数据云端刷新 · 参考日号={day}（各站锚定真实已结账日+有效泵码块） · {datetime.datetime.now()}", flush=True)
     print("=" * 60, flush=True)
 
     # 认证由上游 workflow 的 `kdocs-cli auth set-token` 完成并已验证 Token 有效，
