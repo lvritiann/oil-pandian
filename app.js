@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261223e';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261223f';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -420,10 +420,16 @@ function matchFlowStation(account, curStation) {
   // 页面站名可能是 "南沙" "天汉水城"，流水里是 "南沙停车区加油站北站（高速）" "天汉水城西加油站"
   if (!a.includes(curStation)) return null;
   let side = null;
-  if (/北站|\)北|（北|\(北|加油站北|北服务区/.test(a)) side = '东（北）';
-  else if (/南站|\)南|（南|\(南|加油站南|南服务区/.test(a)) side = '西（南）';
-  else if (/东站|\)东|（东|\(东|加油站东|东服务区/.test(a)) side = '东（北）';
-  else if (/西站|\)西|（西|\(西|加油站西|西服务区/.test(a)) side = '西（南）';
+  if (/北站|\)北|（北|\(北|加油站北|北加油站|北服务区/.test(a)) side = '东（北）';
+  else if (/南站|\)南|（南|\(南|加油站南|南加油站|南服务区/.test(a)) side = '西（南）';
+  else if (/东站|\)东|（东|\(东|加油站东|东加油站|东服务区/.test(a)) side = '东（北）';
+  else if (/西站|\)西|（西|\(西|加油站西|西加油站|西服务区/.test(a)) side = '西（南）';
+  else {
+    // 兜底：去掉站名本身后按剩余方位字判定（如「(高速)天汉水城西加油站」→ 西）
+    const rest = a.split(curStation).join('');
+    if (/北|东/.test(rest)) side = '东（北）';
+    else if (/南|西/.test(rest)) side = '西（南）';
+  }
   return side;
 }
 // 兼容部分导出文件 <dimension ref="A1"> 损坏（表头写错范围）：SheetJS 仍读到了全部行，
