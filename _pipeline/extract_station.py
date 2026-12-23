@@ -375,9 +375,9 @@ def main():
                        "data_note": "",   # 抽盘随时抽取，不预设请求日号、不报"未填报"告警
                        "sources": {"枪罐映射": "枪罐对应表",
                                    "泵码": "日报月报sheet1(截至日号%s；页面导入流水后按末笔时刻重取)" % actual_day,
-                                   "期初+进货": "期初=优化版V20罐表逐罐首日期初(col9)实际值(与油品驾驶舱同源，不按权重拆)；进货=日报本期进货(多罐组按收油统计表实际入库体积比例拆分，合计恒等日报)；回罐=日报月报sheet10回罐本月累计(按油品，多罐组分摊)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
+                                   "期初+进货": "期初=日报本期期初(多罐组用优化版V20罐表逐罐期初col9匹配反推)；进货=日报本期进货(多罐组按优化版V20收油统计表逐罐入库体积比例反推，合计恒等日报)；回罐=日报月报sheet10回罐本月累计(按油品，多罐组分摊)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
                                    "账面算法": "纯四数口径(J=泵码I-H,账面K=期初D+进货E+调拨F+回罐G-ΣJ,损益M=液位仪L-K);系统不自动修正,当天进货晚于抽盘时刻时由操作员在页面【入库核对】逐笔手动剔除当天进货",
-                                   "V20": "期初以优化版V20罐表逐罐期初(col9)实际值为准(不用权重)；多罐组期末实际库存亦取V20；进货总量以日报为准"}},
+                                   "V20": "多罐组期初/进货以优化版V20逐罐值匹配日报总额反推(合计恒等日报，不均分)；多罐组期末实际库存取V20逐罐实际库存"}},
               "sides": {}}
     for label, mapping in sides.items():
         groups = {}
@@ -399,26 +399,21 @@ def main():
             Et_tot = r2(INV[label]["E_today"].get(b, 0.0))
             F_tot = r2(INV[label]["F"].get(b, 0.0))
             G_tot = r2(hui.get(label, {}).get(b, 0.0))
-            # 期初 D：以优化版V20罐表逐罐首日期初(col9)实际值为准，不再按日报合计用权重摊；
-            # 源表个别整列缺失/跳变（如秦岭东3# 44,913）导致整组偏离日报 >25% 或缺失时，回退日报均分(单罐=直取)
+            # ★ 期初 D：日报期初总额定死；多罐组用「优化版V20罐表逐罐期初(col9)」与日报匹配反推
+            #   （每罐 = 日报组期初 × 该罐V20期初占比；不再均分，合计恒等日报）
             n = len(ts)
             d_use = [rec.get("D", 0.0) for rec in recs]
             d_sum = sum(d_use)
-            if D_tot > 0 and (d_sum <= 0 or d_sum > D_tot * 1.25 or d_sum < D_tot * 0.75):
-                d_use = [r2(D_tot / n)] * n
-                print(f"[期初兜底] {label} {b} 优化版期初合计={r2(d_sum)} vs 日报期初={D_tot} → 回退日报{'直取' if n == 1 else '均分'}")
-            elif any(v <= 0 for v in d_use):
-                miss = [i for i, v in enumerate(d_use) if v <= 0]
-                if n > 1:
-                    known = sum(v for v in d_use if v > 0)
-                    resid = r2(D_tot - known)
-                    if resid > 0:
-                        per = r2(resid / len(miss))
-                        for i in miss:
-                            d_use[i] = per
-                        d_use[miss[-1]] = r2(d_use[miss[-1]] + resid - per * len(miss))
-                        print(f"[期初兜底] {label} {b} 优化版缺 {len(miss)} 罐 → 日报差额 {resid} 补齐")
-            d_alloc = [r2(v) for v in d_use]
+            if D_tot > 0:
+                if d_sum > 0:
+                    d_alloc = alloc_amounts(D_tot, d_use)
+                    if n > 1:
+                        print(f"[期初反推] {label} {b} 日报期初={D_tot} 按V20逐罐期初{[round(x,2) for x in d_use]}占比 → {d_alloc}")
+                else:
+                    d_alloc = alloc_amounts(D_tot, [1.0] * n)
+                    print(f"[期初兜底] {label} {b} V20期初全缺/为0 → 均分兜底")
+            else:
+                d_alloc = [0.0] * n
             e_alloc = alloc_amounts(E_tot, w_e)
             et_alloc = alloc_amounts(Et_tot, w_e)
             f_alloc = alloc_amounts(F_tot, w_e) if F_tot else [0.0] * len(ts)
