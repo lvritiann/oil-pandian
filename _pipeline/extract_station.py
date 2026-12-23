@@ -72,8 +72,7 @@ r2 = lambda x: round(x + 1e-9, 2)
 
 def main():
     station, gsheet, daily, v20, day, outfile = sys.argv[1:7]
-    day = int(day)
-    acct_seq = (day - 26) % 30   # V20 罐表行号用：26->0 ... 31->5, 1->6 ... 25->29
+    day = int(day)   # 仅作会计月定位参考；实际取数日号由在线最新可用日决定，绝不预设"请求日号"
 
     # ---- 1) 枪罐映射（动态），保留每个罐出现的顺序 ----
     gm = read_range(GUN_TANK_FILE, int(gsheet), 0, 40, 0, 9)
@@ -93,32 +92,65 @@ def main():
         sides[label] = mapping
         print(f"[{label}] 罐数={len(mapping)}: " + ", ".join(f"{t}({v['oil']},{len(v['guns'])}枪)" for t, v in mapping.items()))
 
-    # ---- 2) 泵码：★ 布局自动探测（各站枪数不同，块步长/期初行数都不一样）----
+    # ---- 2) 库存日报先读：以"真实已结账日"为锚（模板预建的空日块不算）----
+    # ★ 金山日报模板会预建 1~31 全部日号块，23/24/25 号块泵码列全空、期末库存为 0。
+    #   只按"有日号块"取会误取 25 号，导致 D/E 停在 22 而泵码取空块。必须先读结账行定锚。
+    inv = read_range(daily, 14, 0, 140, 0, 42)
+    QCOLS, JHCOLS, DBCOLS, XSCOLS, QMCOLS, SYCOLS = \
+        (3,4,5), (13,14,15), (23,24,25), (28,29,30), (33,34,35), (38,39,40)
+    OILC = ("0#", "92#", "95#")
+    def nv(r, c): return num(inv.get((r, c), ""))
+    def closed_rows(par):
+        return [r for r in range(6, 140) if (r - par) % 2 == 0 and any(nv(r, c) > 0 for c in QMCOLS)]
+    # ★ 日号 26..31 属上月、1..25 属本月，sheet14 按 26→31→1→25 物理顺序排列；
+    #   不能按日号数字 max（会误取上月 31），必须取行号最靠后的已结账日。
+    s_rows = closed_rows(0)
+    last_closed = max(s_rows) if s_rows else None
+    closed_day = int(inv[(last_closed, 0)]) if last_closed is not None and str(inv.get((last_closed, 0), "")).strip().isdigit() else None
+
+    # ---- 3) 泵码：★ 布局自动探测（各站枪数不同，块步长/期初行数都不一样）----
     # sheet1 结构：行0 表头(列0=日号, 列1='枪号')，行1 子表头(金额/数量)，
     # 每个日号块 = 2 行表头 + N 行枪（N=该站枪数，南沙8/秦岭20）。
     # 期初区在行2起，直到下一个日号块标记前。
     # ★ 不能写死 0..700：天汉水城等站枪数多(36枪)，16~25号块落在 704~1011 行，
-    #   截在 700 会漏掉后半个月的泵码，误报"请求日号22未填报"。改为动态扩扫到末尾。
+    #   截在 700 会漏掉后半个月的泵码。改为动态扩扫到末尾（含泵码列以识别空块）。
+    # ★ 金山单次选区上限 50000 格：2400 行 × 17 列 = 40800 格，必须分段读再合并，
+    #   不能一次读 0..3200（宁陕扩扫时会超限 400001）。
+    head = {}
     block_rows = {}
-    scan_to = 1600
-    for _ in range(4):
-        head = read_range(daily, 1, 0, scan_to, 0, 2)
+    seg, max_row = 2400, 12000
+    for r0 in range(0, max_row, seg):
+        r1 = min(r0 + seg - 1, max_row - 1)
+        head.update(read_range(daily, 1, r0, r1, 0, 16))
         block_rows = {}
         for (r, c), v in head.items():
             if c == 0 and v.isdigit() and head.get((r, 1), "").strip() == "枪号":
                 block_rows[int(v)] = r
-        if max(block_rows.values(), default=0) < scan_to - 120:
+        if r1 == max_row - 1 or max(block_rows.values(), default=0) < r1 - 120:
             break
-        scan_to += 1600
-    actual_day = day
-    if day not in block_rows:
-        # 站未填报到指定日（如宁陕只到8号）→ 用最新可用日，并在 meta 明确标注，绝不编造
-        cand = [d for d in block_rows if 1 <= d <= 25]
-        if not cand:
-            raise RuntimeError(f"日报无任何本月日号块；探测到={sorted(block_rows)}")
-        actual_day = max(cand)
-        print(f"[警告] {station} 未找到日号{day}，改用最新可用日号{actual_day}（真实数据，已标注）")
-    block_start = block_rows[actual_day]
+
+    def block_has_pump(d):
+        r0 = block_rows[d]
+        nxt = min([r for r in block_rows.values() if r > r0] or [r0 + 60])
+        return any(num(head.get((r, c), "")) > 0 for r in range(r0 + 2, nxt) for c in (7, 16))
+
+    valid = [d for d in block_rows if block_has_pump(d)]
+    # ★ 抽盘随时抽取：不预设"请求日号"，以真实已结账日 + 有泵码的块共同定锚。
+    #   日号 26..31 属上月、1..25 属本月，不能按数字大小比较，必须按块行号(会计月物理顺序)定锚。
+    anchor_row = block_rows.get(closed_day) if closed_day is not None else None
+    if anchor_row is not None:
+        cand = [d for d in valid if block_rows[d] <= anchor_row]
+    else:
+        cand = [d for d in valid if 1 <= d <= 25] or [d for d in valid if 26 <= d <= 31]
+    actual_day = max(cand, key=lambda d: block_rows[d]) if cand else None
+    if actual_day is None:
+        # 关停站（如华山）日报全空、无已结账日也无有效泵码块：回退参考日号生成空结构，不崩全站
+        actual_day = day
+        print(f"[抽盘] {station} 无已结账日/有效泵码块（关停站?），回退参考日号 {actual_day}")
+    day = actual_day   # 后续 V20 行号、进货行等派生全部对齐到实际取数日
+    acct_seq = (actual_day - 26) % 30   # V20 罐表行号：26->0 ... 31->5, 1->6 ... 25->29
+    print(f"[抽盘] {station} 截至真实结账日号 {actual_day}（已结账日={closed_day}, 有效泵码块={max(valid) if valid else '无'}, 参数参考日号 {sys.argv[5]}）")
+    block_start = block_rows.get(actual_day, min(block_rows.values()) if block_rows else 2)
     # 期初区 = 行2 到第一个日号块首行之前
     first_block = min(block_rows.values())
     init_end = first_block - 1
@@ -147,13 +179,7 @@ def main():
     # 已结账日判定：期末库存列(col33/34/35)至少有一个 > 0；未结账日(期末=0)自动跳过
     # ★ 不能写死 0..55 / range(6,52)：会计月 31 天×2 行 = 行6..67，
     #   截在 55 会漏掉 18~25 号结账行，导致 D/E/QD/SY 只累计到 17 号。
-    inv = read_range(daily, 14, 0, 140, 0, 42)
-    QCOLS, JHCOLS, DBCOLS, XSCOLS, QMCOLS, SYCOLS = \
-        (3,4,5), (13,14,15), (23,24,25), (28,29,30), (33,34,35), (38,39,40)
-    OILC = ("0#", "92#", "95#")
-    def nv(r, c): return num(inv.get((r, c), ""))
-    def closed_rows(par):
-        return [r for r in range(6, 140) if (r - par) % 2 == 0 and any(nv(r, c) > 0 for c in QMCOLS)]
+    #   inv / QCOLS / nv / closed_rows 已在步骤2读取并定义，此处直接复用。
     INV, CLOSED_DAY = {}, {}
     for label, par in [("西（南）", 0), ("东（北）", 1)]:
         rows = closed_rows(par)
@@ -203,10 +229,10 @@ def main():
 
     # ---- 5) 组装：任意罐数/枪数，枪按真实映射，库存按油品汇总并对同油品多罐分摊 ----
     result = {"meta": {"station": station, "snapshot_day": actual_day,
-                       "requested_day": day,
-                       "data_note": (f"请求日号{day}未填报，实际取最新可用日号{actual_day}" if actual_day != day else ""),
-                       "sources": {"枪罐映射": "枪罐对应表", "泵码": "日报月报sheet1(流水覆盖至盘点时刻)",
-                                   "期初+进货": "库存日报sheet14逐日结账(末结账日%s/%s)" % (CLOSED_DAY['西（南）'], CLOSED_DAY['东（北）']),
+                       "data_note": "",   # 抽盘随时抽取，不预设请求日号、不报"未填报"告警
+                       "sources": {"枪罐映射": "枪罐对应表",
+                                   "泵码": "日报月报sheet1(截至日号%s；页面导入流水后按末笔时刻重取)" % actual_day,
+                                   "期初+进货": "库存日报sheet14逐日结账(截至日号%s, 西南结账至%s/东北结账至%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
                                    "账面算法": "默认四数口径(账面=期初+进货+调拨+回罐-流水泵码J,损益=液位仪L-账面);当损益出现大额异常且当日有大额进货时,因进货时点晚于抽盘时刻,改用日报结账口径(账面=QD-SY,实盘=QD,损益=SY)",
                                    "V20": "仅三方校验，不作数据源"}},
               "sides": {}}
