@@ -14,7 +14,8 @@ function zoneLabel(side) {
   return s;
 }
 let PUMP_IN = false;   // 是否已导入流水（期末泵码已定）；读取阶段 false，期末数据一律留空
-let AUDIT_TIME = '';   // 全局统一盘点时刻（normTime 格式，精确到秒）；流水与液位仪共用锚点，全站通用
+let AUDIT_TIME = '';   // 全局统一盘点时刻（normTime 格式，精确到秒）；默认=流水末笔时间，人工改过则为修正值
+let FLOW_LAST_TIME = ''; // 导入流水的末笔交易时间（原始基准，不随改时刻重取而变，用于识别"人工修正"）
 // 按站缓存本次作业的填写状态：换站时保存旧站、回来时恢复，避免"对面站数据消失"。
 // 只缓存用户填的期末库存 L 与入库核对剔除状态；流水泵码/照片等派生数据不缓存。
 let STATION_DRAFT = {};   // 站名 -> {LVALUES:{...}, IN_EXCLUDES:[...], AUDIT_TIME:''}
@@ -31,7 +32,7 @@ function loadDraft(station) {
   const d = STATION_DRAFT[station];
   LVALUES = d ? JSON.parse(JSON.stringify(d.L || {})) : {};
   IN_EXCLUDES = new Set(d && d.EX ? d.EX : []);
-  if (d && d.AT) AUDIT_TIME = d.AT;   // 盘点时刻按站记忆，切回自动恢复
+  AUDIT_TIME = (d && d.AT) ? d.AT : '';   // 换站恢复本站记忆时刻；无记忆则清空，默认由新站流水末笔回填
 }
 let RAW_FLOW = null;   // 缓存原始流水 {kind:'xlsx',wb} / {kind:'json',j}，供改时刻后自动重取
 let API = '';                      // 可选实时 API（腾讯云/本机）；空=纯 GitHub 数据包模式
@@ -91,19 +92,21 @@ function showSteps() {
   ['cardStep2','cardStep3','cardStep4'].forEach(id => { const el = $(id); if (el) el.style.display = ''; });
 }
 function showDataNote(m) {
-  // 期初数据的抓数时点（只读快照，不是盘点时刻）；盘点时刻在导入流水后才确定
+  // 期初/进货数据来源：金山在线日报截至日号 N 的逐日累计（抽盘随时抽取，不预设"请求日号"）。
   const acct = STATIC && STATIC.acct_month ? STATIC.acct_month : '';
   const topAcct = $('topAcctMonth'); if (topAcct) topAcct.textContent = acct || '—';
   const day = m.snapshot_day != null ? m.snapshot_day : (STATIC && STATIC.snapshot_day);
-  const base = (acct && day != null) ? `${acct} 会计月 · ${day} 日` : '';
-  const gen = STATIC && STATIC.generated_at ? `　期初数据抓取于 ${STATIC.generated_at}` : '';
-  const warn = m.data_note ? `<span style="color:#FF6B6B">　⚠ ${esc(m.data_note)}</span>` : '';
-  // 盘点时刻：全局统一设定优先；否则取流水末笔。全站通用，设了即显示。
+  const base = (acct && day != null) ? `${acct} 会计月 · 截至 ${day} 日` : '';
+  const gen = STATIC && STATIC.generated_at ? `　数据抓取于 ${STATIC.generated_at}` : '';
+  // 盘点时刻：默认取流水末笔；若与页面所选不一致，说明操作者做了人工修正（中性提示，不报错）
   const effM = AUDIT_TIME || ((PUMP_IN && FLOW_TIME && FLOW_TIME !== '上传时刻' && FLOW_TIME !== '预处理时刻') ? FLOW_TIME : '');
+  const corrected = effM && FLOW_LAST_TIME && effM !== FLOW_LAST_TIME;
   const moment = effM
-    ? `　·　盘点时刻 <b style="color:#3ECF8E">${esc(effM)}</b>（${AUDIT_TIME ? '统一设定' : '取自流水末笔'}）`
-    : `　·　盘点时刻 <b style="color:#8892A6">待设定 / 导入流水后确定</b>`;
-  $('dataNoteText').innerHTML = `会计月 <b style="color:#FFA11B">${esc(acct || '—')}</b>　·　期初基准 <b style="color:#FFA11B">${esc(base)}</b>${gen}${moment}${warn}`;
+    ? `　·　盘点时刻 <b style="color:#3ECF8E">${esc(effM)}</b>（${corrected
+        ? `人工修正 · 流水末笔 ${esc(FLOW_LAST_TIME)}`
+        : (FLOW_LAST_TIME ? '取自流水末笔' : '页面设定')}）`
+    : `　·　盘点时刻 <b style="color:#8892A6">导入流水后自动取末笔时间</b>`;
+  $('dataNoteText').innerHTML = `会计月 <b style="color:#FFA11B">${esc(acct || '—')}</b>　·　期初基准 <b style="color:#FFA11B">${esc(base)}</b>${gen}${moment}`;
 }
 async function fetchData() {
   const station = $('station').value;
@@ -160,6 +163,7 @@ function afterLoad() {
   // 派生数据仍清空：泵码/流水/照片对应具体站与时刻，换站后必须重新导入，不能沿用。
   PUMP_IN = false;
   FLOW_PUMPS = {}; FLOW_TIME = ''; FLOW_SALE_SUMS = {}; FLOW_CUT_TIME = '';
+  FLOW_LAST_TIME = '';   // 换站后流水末笔基准清空，等新站流水导入重新确定
   RAW_FLOW = null;
   PHOTOS = []; RECOG = [];
   PHOTO_SIDE = '东（北）';
@@ -510,14 +514,18 @@ function parseFlowWorkbook(wb, curStation, cutTime) {
 /* ---------- 全局统一盘点时刻：设定后流水/液位仪共用；改时刻自动重取 ---------- */
 function setAuditBarUI() {
   const bar = $('auditBar'), st = $('auditState'), inp = $('auditTime');
-  if (inp && inp.value !== AUDIT_TIME) inp.value = AUDIT_TIME;   // 跨站保留时回填
+  if (inp) inp.value = AUDIT_TIME ? AUDIT_TIME.replace(' ', 'T') : '';   // datetime-local 用 T 分隔；换站无记忆时同步清空
   if (!bar || !st) return;
   if (AUDIT_TIME) {
     bar.classList.add('set');
-    st.innerHTML = `✅ 统一盘点时刻 <b>${esc(AUDIT_TIME)}</b> · 流水取此刻前末笔泵码，液位仪读数归属此刻${DATA ? '' : '（全站通用）'}`;
+    // 页面所选与流水末笔不一致 = 操作者有意修正；以页面时刻为准，中性标注，不报错
+    const fixed = FLOW_LAST_TIME && AUDIT_TIME !== FLOW_LAST_TIME;
+    st.innerHTML = fixed
+      ? `✅ 盘点时刻 <b>${esc(AUDIT_TIME)}</b>（人工修正 · 流水末笔 ${esc(FLOW_LAST_TIME)}）· 流水按此刻重取，液位仪归属此刻`
+      : `✅ 盘点时刻 <b>${esc(AUDIT_TIME)}</b>${FLOW_LAST_TIME ? '（取自流水末笔）' : '（页面设定）'} · 流水取此刻前末笔泵码，液位仪归属此刻`;
   } else {
     bar.classList.remove('set');
-    st.textContent = '未设定 · 流水默认取末笔时刻（液位仪读数归属导出时刻）';
+    st.textContent = '待导入流水 · 自动取流水最后一笔交易时间作盘点时刻';
   }
 }
 function onAuditTimeChange() {
@@ -538,6 +546,18 @@ function initAuditTime() {
     AUDIT_TIME = inp.value ? normTime(inp.value) : '';
     setAuditBarUI();
   });
+  setAuditBarUI();
+}
+/* 导入流水后：以流水末笔时间自动定盘点时刻；若页面已有不同设定，视为人工修正予以保留 */
+function adoptFlowLastTime(lastTime) {
+  const t = normTime(lastTime || '').replace(/\.\d+$/, '');   // datetime-local 只接受秒级
+  if (!t) return;
+  if (!FLOW_LAST_TIME) FLOW_LAST_TIME = t;   // 原始基准只记一次，改时刻重取不覆盖
+  if (!AUDIT_TIME || AUDIT_TIME === t) {
+    AUDIT_TIME = t;
+    FLOW_CUT_TIME = t;
+    const inp = $('auditTime'); if (inp) inp.value = t.replace(' ', 'T');
+  }
   setAuditBarUI();
 }
 function recalcByAuditTime() {
@@ -566,8 +586,6 @@ async function handleFlowFiles(files) {
   const ok = [...files].filter(f => /\.(xlsx|xls|csv|json)$/i.test(f.name));
   if (!ok.length) { alert('请选择消费记录流水或预处理 JSON（.xlsx .xls .csv .json）'); return; }
   const station = DATA.meta.station_name || DATA.meta.station || '';
-  // 盘点时刻以全局统一锚点为准（流水与液位仪共用）；FLOW_CUT_TIME 保留为兼容别名
-  FLOW_CUT_TIME = AUDIT_TIME;
   const f = ok[0];
   list.innerHTML += `<div class="file-item">📄 ${esc(f.name)} <span style="color:#FFA11B">解析中…</span></div>`;
   try {
@@ -576,6 +594,8 @@ async function handleFlowFiles(files) {
       const j = JSON.parse(await f.text());
       if (j.kind !== 'pandian_pump' || !j.pumps) throw new Error('不是有效的泵码预处理 JSON');
       RAW_FLOW = {kind:'json', j};   // 缓存，供改盘点时刻后复用
+      adoptFlowLastTime(j.cut_time || '');   // 预处理导出时刻即流水末笔基准
+      FLOW_CUT_TIME = AUDIT_TIME;
       FLOW_PUMPS = {}; FLOW_SALE_SUMS = {};
       Object.keys(j.pumps).forEach(sd => {
         Object.keys(j.pumps[sd]).forEach(gun => { FLOW_PUMPS[sd+'|'+gun] = j.pumps[sd][gun]; });
@@ -595,6 +615,10 @@ async function handleFlowFiles(files) {
     const buf = await f.arrayBuffer();
     const wb = XLSX.read(buf, {type:'array', cellDates:false, dense:true});
     RAW_FLOW = {kind:'xlsx', wb};   // 缓存原始 workbook，供改盘点时刻后重新按新时刻取数
+    // ★ 先不截断求流水末笔时间 T，自动回填为盘点时刻；若页面已人工修正则保留其设定
+    const full = parseFlowWorkbook(wb, station, '');
+    adoptFlowLastTime(full.lastTime);
+    FLOW_CUT_TIME = AUDIT_TIME;
     const {pumps, lastTime, saleSums} = parseFlowWorkbook(wb, station, FLOW_CUT_TIME);
     if (!Object.keys(pumps).length) throw new Error('流水中未找到本站（'+station+'）在盘点时刻前的有效枪号记录，请确认时刻/文件');
     FLOW_PUMPS = {}; Object.keys(pumps).forEach(k => FLOW_PUMPS[k]=pumps[k].v);
@@ -640,7 +664,10 @@ function applyPumpsToData(station) {
   }
   box.style.display='block';
   box.className='flow-result'+(warnCount?' has-warn':'');
-  box.innerHTML = `<div class="fr-head">✅ 已按统一盘点时刻 <b>${esc(FLOW_TIME)}</b> 取泵码${FLOW_CUT_TIME?'（全局设定）':'（流水末笔）'}</div>
+  const timeSrc = (FLOW_LAST_TIME && AUDIT_TIME && AUDIT_TIME !== FLOW_LAST_TIME)
+    ? `（人工修正 · 流水末笔 ${esc(FLOW_LAST_TIME)}）`
+    : (FLOW_LAST_TIME ? '（取自流水末笔）' : '（页面设定）');
+  box.innerHTML = `<div class="fr-head">✅ 已按盘点时刻 <b>${esc(FLOW_TIME)}</b> 取泵码${timeSrc}</div>
     <div class="fr-row"><span>流水覆盖的枪</span><b>${updated}</b></div>
     <div class="fr-row"><span>无交易（枪出按 0）</span><b>${noFlow}</b></div>
     <div class="fr-row"><span>本站枪总数</span><b>${total}</b></div>
@@ -1162,8 +1189,9 @@ async function loadSnapshot(code) {
 
     // 1) 注入全局盘点时刻（各区拍照时刻不同，锚点取快照设定）
     AUDIT_TIME = snap.audit_time || '';
+    FLOW_LAST_TIME = AUDIT_TIME;   // 快照已固化末笔时刻，不标"人工修正"
     FLOW_TIME = AUDIT_TIME;
-    const atEl = $('auditTime'); if (atEl) atEl.value = AUDIT_TIME;
+    const atEl = $('auditTime'); if (atEl) atEl.value = AUDIT_TIME.replace(' ', 'T');
 
     // 2) 注入流水末笔泵码 → 复用页面既有的 FLOW_PUMPS + 倒挂补齐逻辑
     FLOW_PUMPS = {}; FLOW_SALE_SUMS = {};
