@@ -91,6 +91,7 @@ def alloc_amounts(total, weights):
 
 def main():
     station, gsheet, daily, v20, day, outfile = sys.argv[1:7]
+    v2 = sys.argv[7].strip() if len(sys.argv) > 7 else ""   # 可选：在线填报工具V2 file_id（收油统计表实测Vt逐罐入库）
     day = int(day)   # 仅作会计月定位参考；实际取数日号由在线最新可用日决定，绝不预设"请求日号"
 
     # ---- 1) 枪罐映射（动态），保留每个罐出现的顺序 ----
@@ -326,6 +327,7 @@ def main():
     #   ★ 「油站调拨」记录不算进货：日报 sheet14 另有调拨列(F)已计一次，若这里再计会重复加账（照金 12-17 南3 5696.91 实测踩到）
     sy_by_code, sy_today_by_code = {}, {}
     sy_skip_by_code = {}
+    sy_rec = {}          # (日期, 罐号) -> V20收油表入库体积（用于识别V2可能迟到的记录）
     sy_window_rows = sy_skip_tx = 0
     sy_name = next((nm for nm in sheet_by_name if "收油" in nm), None)
     if sy_name:
@@ -350,10 +352,58 @@ def main():
                     continue
                 sy_window_rows += 1
                 sy_by_code[code] = sy_by_code.get(code, 0.0) + vol
+                sk = (ds[:10], code)
+                sy_rec[sk] = sy_rec.get(sk, 0.0) + vol
                 if ds[:10] == end_iso:
                     sy_today_by_code[code] = sy_today_by_code.get(code, 0.0) + vol
     print(f"[收油表] 区间 {start_iso}..{end_iso} 记录 {sy_window_rows} 条(跳过调拨{sy_skip_tx}条)，按罐合计: " +
           ", ".join(f"{k}={r2(v)}" for k, v in sorted(sy_by_code.items())))
+
+    # 4b-2) V2 在线填报工具《收油统计表》逐笔实测入库体积 Vt（列16=卸后油品体积−卸前油品体积，未换算20℃）
+    #       → 按「卸入罐号」(col17) 归集到罐。★ 用户 12-24 口径：进货按实际 Vt 计算（优先用此表，逐罐且合计=日报）
+    v2_by_code, v2_today_by_code, v2_skip = {}, {}, {}
+    v2_rec = {}          # (日期, 罐号) -> V2收油表实测Vt
+    v2_rows = 0
+    if v2:
+        try:
+            v2info = cli_json(["kdocs-cli", "sheet", "get-sheets-info", "--file-id", v2])
+            v2sheets = {s0["sheetName"]: s0["sheetId"] for s0 in v2info["detail"]["sheetsInfo"]}
+            v2_name = next((nm for nm in v2sheets if "收油" in nm), None)
+            if v2_name:
+                v2_sid = v2sheets[v2_name]
+                for r0 in range(0, 4800, 800):
+                    M2 = read_range(v2, v2_sid, r0, r0 + 799, 0, 19)
+                    if not M2:
+                        break
+                    for r in range(r0, r0 + 800):
+                        ds = str(M2.get((r, 0), "")).strip().replace("/", "-")
+                        mm = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", ds)
+                        if not mm:
+                            continue
+                        iso = "%s-%02d-%02d" % (mm.group(1), int(mm.group(2)), int(mm.group(3)))
+                        if not (start_iso <= iso <= end_iso):
+                            continue
+                        code = str(M2.get((r, 17), "")).replace(" ", "").strip()
+                        if not code:
+                            continue
+                        vol = num(M2.get((r, 16), ""))
+                        supplier = str(M2.get((r, 2), "")).strip()
+                        if "调拨" in supplier:
+                            v2_skip[code] = v2_skip.get(code, 0.0) + vol
+                            print(f"[收油表V2] 跳过调拨记录 {iso} {code} {supplier} 入库Vt={vol}（已计入日报调拨F列）")
+                            continue
+                        v2_rows += 1
+                        v2_by_code[code] = v2_by_code.get(code, 0.0) + vol
+                        vk = (iso, code)
+                        v2_rec[vk] = v2_rec.get(vk, 0.0) + vol
+                        if iso == end_iso:
+                            v2_today_by_code[code] = v2_today_by_code.get(code, 0.0) + vol
+                print(f"[收油表V2] 区间 {start_iso}..{end_iso} 记录 {v2_rows} 条，按罐实测Vt合计: " +
+                      ", ".join(f"{k}={r2(v)}" for k, v in sorted(v2_by_code.items())))
+        except Exception as _e2:
+            print(f"[WARN] V2收油统计表读取失败，回退优化版V20收油表: {_e2}")
+    else:
+        print("[WARN] 未传 V2 file_id，进货E回退优化版V20收油表/罐表逐罐值")
 
     # 4c) 日报月报 sheet10「回罐」：本月累计（合计行按 西/南站、东/北站 分侧，按油品分列）
     #     列：col2=-10#、col3=0#、col4=92#、col5=95#（行4/5为合计行）
@@ -387,9 +437,9 @@ def main():
                        "data_note": "",   # 抽盘随时抽取，不预设请求日号、不报"未填报"告警
                        "sources": {"枪罐映射": "枪罐对应表",
                                    "泵码": "日报月报sheet1(截至日号%s；页面导入流水后按末笔时刻重取)" % actual_day,
-                                   "期初+进货": "期初=日报本期期初(多罐组用优化版V20罐表逐罐期初col9核对校正匹配到各罐，合计恒等日报，不均分)；进货=优化版V20收油统计表按「卸入罐号」逐罐实际入库体积直接取数(不按日报总额分摊、不反推、不均分；缺该罐记录时回退V20罐表col8逐罐进货，并扣掉已计入调拨F的调拨量)；回罐=日报月报sheet10回罐本月累计(按油品)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
+                                   "期初+进货": "期初=日报本期期初(多罐组用优化版V20罐表逐罐期初col9核对校正匹配到各罐，合计恒等日报，不均分)；进货=在线填报工具V2《收油统计表》按「卸入罐号」逐罐实测入库体积Vt(列16=卸后−卸前，未换算20℃，合计=日报)直接取数(不按日报总额分摊、不反推、不均分；缺该罐记录时依次回退优化版V20收油表H列/V20罐表col8逐罐进货，并扣掉已计入调拨F的调拨量)；回罐=日报月报sheet10回罐本月累计(按油品)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
                                    "账面算法": "纯四数口径(J=泵码I-H,账面K=期初D+进货E+调拨F+回罐G-ΣJ,损益M=液位仪L-K);系统不自动修正,当天进货晚于抽盘时刻时由操作员在页面【入库核对】逐笔手动剔除当天进货",
-                                   "V20": "期初以日报为准、用优化版V20逐罐期初核对校正；进货直取优化版V20收油统计表逐罐实际入库(不均分)；多罐组期末实际库存取V20逐罐实际库存"}},
+                                   "V20": "期初以日报为准、用优化版V20逐罐期初核对校正；进货直取在线填报工具V2《收油统计表》逐罐实测Vt入库(不均分，优先)，缺记录回退优化版V20收油表H列；多罐组期末实际库存取V20逐罐实际库存"}},
               "sides": {}}
     for label, mapping in sides.items():
         groups = {}
@@ -399,32 +449,52 @@ def main():
         for b, ts in groups.items():
             recs = [tank_actual.get((label, t), {}) for t in ts]
             codes = [tank_code.get((label, t), "") for t in ts]
-            # 各罐实际入库（收油表按卸入罐号；无记录回退 V20 罐表 col8 逐罐进货）—— 直取，不分摊
+            # 各罐实际入库：优先 V2 收油统计表逐罐实测 Vt（列16，合计=日报）；无该罐记录时回退
+            #   优化版 V20 收油统计表 H 列(20℃换算) → 再回退 V20 罐表 col8 逐罐进货。全程直取、不分摊。
             E_actual = []
             for c, rec in zip(codes, recs):
-                if c in sy_by_code:
+                if c in v2_by_code:
+                    v = v2_by_code[c]
+                elif c in sy_by_code:
                     v = sy_by_code[c]
                 else:
-                    # 收油表无该罐有效记录 → 回退 V20 罐表 col8 当日进货，并扣掉同罐被跳过的调拨量(避免与F双计)
-                    v = max(0.0, rec.get("E_v20", 0.0) - sy_skip_by_code.get(c, 0.0))
+                    # 两个收油表都无该罐有效记录 → 回退 V20 罐表 col8 当日进货，并扣掉被跳过的调拨量
+                    v = max(0.0, rec.get("E_v20", 0.0) - sy_skip_by_code.get(c, 0.0) - v2_skip.get(c, 0.0))
                 E_actual.append(r2(v))
             Et_actual = []
             for c, rec in zip(codes, recs):
-                if c in sy_today_by_code:
+                if c in v2_today_by_code:
+                    vt = v2_today_by_code[c]
+                elif c in sy_today_by_code:
                     vt = sy_today_by_code[c]
                 else:
-                    vt = max(0.0, rec.get("E_today_v20", 0.0) - sy_skip_by_code.get(c, 0.0))
+                    vt = max(0.0, rec.get("E_today_v20", 0.0) - sy_skip_by_code.get(c, 0.0) - v2_skip.get(c, 0.0))
                 Et_actual.append(r2(vt))
-            # 回罐 G / 调拨 F 多罐配比权重 = 各罐实际入库体积（不搞均分）
-            w_sy = [sy_by_code.get(c, 0.0) for c in codes]
-            if sum(w_sy) <= 0:
-                w_sy = [rec.get("E_v20", 0.0) for rec in recs]
-            w_fg = w_sy if sum(w_sy) > 0 else None
             D_tot = r2(INV[label]["D"].get(b, 0.0))
             E_tot = r2(INV[label]["E"].get(b, 0.0))
             Et_tot = r2(INV[label]["E_today"].get(b, 0.0))
             F_tot = r2(INV[label]["F"].get(b, 0.0))
             G_tot = r2(hui.get(label, {}).get(b, 0.0))
+            # ★ 进货补齐：V2收油表若尚未同步迟到入库（如秦岭12-22），日报Vt > V2逐罐合计时，
+            #   用V20收油表「有记录、V2无同日同罐记录」的到货罐做匹配对象，把日报Vt差额落到该罐（不均分）
+            E_sum0 = r2(sum(E_actual))
+            gap_e = r2(E_tot - E_sum0)
+            if gap_e > 0.01:
+                gaps_w = []
+                for c in codes:
+                    w = 0.0
+                    for (kiso, kc), vv in sy_rec.items():
+                        if kc == c and (kiso, kc) not in v2_rec:
+                            w += vv
+                    gaps_w.append(w)
+                if sum(gaps_w) > 0:
+                    add_e = alloc_amounts(gap_e, gaps_w)
+                    E_actual = [r2(E_actual[i] + add_e[i]) for i in range(len(ts))]
+                    print(f"[进货补齐] {label} {b} V2收油表合计={E_sum0} 比日报Vt={E_tot}少{gap_e}（V2迟到），按V20收油表迟到到货罐匹配补入: {add_e}")
+                else:
+                    print(f"[进货告警] {label} {b} 日报Vt={E_tot} 比V2收油表{E_sum0}多{gap_e}，无V20迟到记录可匹配，保持V2实测值")
+            # 回罐 G / 调拨 F 多罐配比权重 = 各罐实际入库体积（不搞均分）
+            w_fg = E_actual if sum(E_actual) > 0 else None
             # ★ 期初 D：日报期初总额定死；多罐组用「优化版V20罐表逐罐期初(col9)」核对校正后匹配到罐
             #   （合计恒等日报；不做均分；V20 逐罐期初缺失时才改以 V20 逐罐实际库存 QD 作匹配权重）
             n = len(ts)
