@@ -309,6 +309,38 @@ def main():
                                 if pv > 0:
                                     d = pv; break
                         rec["D"] = r2(max(0.0, d))
+                        # ★ 2026-12-24 r 版口径：期初逐罐权重 = V20 期初按「期初当日交班温度」做体积温度修正
+                        #   Vt = D / (1 - β*(T-20))；柴油β=0.00086、汽油β=0.00126（卸油管理器同系数）
+                        #   温度取期初当日行(首日 11-26 期初 col9 的来源日=11-25)col5 交班温度；
+                        #   缺测(0/空，如天汉西1 11-25=0.00)用前后相邻有效日插值(前一日与后一日均值)
+                        def _tval(rr):
+                            tv = num(Mv.get((rr, 5), ""))
+                            return tv if 0.5 < tv < 70 else None
+                        _exp_prev = _date.fromordinal(_date.fromisoformat(start_iso).toordinal() - 1).isoformat()
+                        _row_open = None
+                        for _r in range(4, 441):
+                            _ds = str(Mv.get((_r, 0), "")).strip().replace("/", "-")
+                            if len(_ds) >= 10 and _ds[:10] == _exp_prev:
+                                _row_open = _r; break
+                        if _row_open is None:
+                            _row_open = r0 - 1
+                        _T = _tval(_row_open)
+                        if _T is None:
+                            _tp = _tn = None
+                            for _r in range(_row_open - 1, max(3, _row_open - 5), -1):
+                                _tp = _tval(_r)
+                                if _tp is not None: break
+                            for _r in range(_row_open + 1, _row_open + 6):
+                                _tn = _tval(_r)
+                                if _tn is not None: break
+                            if _tp is not None and _tn is not None: _T = (_tp + _tn) / 2.0
+                            elif _tp is not None: _T = _tp
+                            elif _tn is not None: _T = _tn
+                            else: _T = 20.0
+                        _oil = str((mapping.get(tank) or {}).get("oil", ""))
+                        _beta = 0.00126 if ("92" in _oil or "95" in _oil) else 0.00086
+                        rec["T"] = round(_T, 2)
+                        rec["W"] = r2(d / (1.0 - _beta * (_T - 20.0))) if d > 0 else 0.0
                         rec["E_v20"] = r2(sum(num(Mv.get((r, 8), "")) for r, _ in date_rows))
                         rec["XS"] = r2(sum(num(Mv.get((r, 1), "")) for r, _ in date_rows))
                         for r, _ in reversed(date_rows):
@@ -324,7 +356,7 @@ def main():
                 print(f"[V20] {label} {tank} 未匹配到罐表（实际值取0）")
             tank_actual[(label, tank)] = rec
     print("[V20] 逐罐实际值: " + "; ".join(
-        f"{lab[:2]}{t} D={tank_actual[(lab, t)]['D']} E20={tank_actual[(lab, t)]['E_v20']}"
+        f"{lab[:2]}{t} D={tank_actual[(lab, t)]['D']} T={tank_actual[(lab, t)].get('T', '')} W={tank_actual[(lab, t)].get('W', '')} E20={tank_actual[(lab, t)]['E_v20']}"
         for lab, mp in sides.items() for t in mp))
 
     # 4b) 收油统计表逐笔入库：按「卸入罐号」归集到罐（cols: 0日期 1油品 2供油单位 7入库体积 10卸入罐号）
@@ -444,9 +476,9 @@ def main():
                        "data_note": "",   # 抽盘随时抽取，不预设请求日号、不报"未填报"告警
                        "sources": {"枪罐映射": "枪罐对应表",
                                    "泵码": "日报月报sheet1(截至日号%s；页面导入流水后按末笔时刻重取)" % actual_day,
-                                   "期初+进货": "★不再读V2罐表：期初=日报库存日报期初总额，多罐组按优化版V20罐表逐罐期初(col9)权重拆分(Σ=日报,不均分)；进货=以日报入库(Vt)为准：V2《收油统计表》逐罐实测Vt(列16=卸后−卸前,未换算20℃)合计=日报(±1L)时直取该分布，否则按优化版V20收油表H列逐罐占比反推各罐Vt(Σ=日报,不均分)；无V20权重则单罐直取日报、多罐回退V20收油表H列/V20罐表col8；回罐=日报月报sheet10回罐本月累计(按油品)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
+                                   "期初+进货": "★不再读V2罐表：期初=日报库存日报期初总额为锚，多罐组按优化版V20罐表逐罐期初(col9)经「期初当日交班温度」β修正后的权重(Vt=D/(1-β(T-20))，柴油0.00086/汽油0.00126，缺温取前后日插值)拆分(Σ=日报,不均分)；进货=以日报入库(Vt)为准：V2《收油统计表》逐罐实测Vt(列16=卸后−卸前,未换算20℃)合计=日报(±1L)时直取该分布，否则按优化版V20收油表H列逐罐占比反推各罐Vt(Σ=日报,不均分)；无V20权重则单罐直取日报、多罐回退V20收油表H列/V20罐表col8；回罐=日报月报sheet10回罐本月累计(按油品)；截至日号%s(西南%s/东北%s)" % (actual_day, CLOSED_DAY['西（南）'] or '—', CLOSED_DAY['东（北）'] or '—'),
                                    "账面算法": "纯四数口径(J=泵码I-H,账面K=期初D+进货E+调拨F+回罐G-ΣJ,损益M=液位仪L-K);系统不自动修正,当天进货晚于抽盘时刻时由操作员在页面【入库核对】逐笔手动剔除当天进货",
-                                   "V20": "唯一逐罐结构来源：期初=日报期初总额按V20罐表逐罐期初col9权重拆分；进货=日报入库(Vt)总额按V2收油表逐罐Vt(合计相符时)或V20收油表H列占比反推；期末不再逐罐取V2罐表(单罐=日报期末，多罐QD=0，实盘只认页面液位仪L)"}},
+                                   "V20": "唯一逐罐结构来源：期初=日报期初总额按V20罐表逐罐期初col9经交班温度β修正后的权重拆分；进货=日报入库(Vt)总额按V2收油表逐罐Vt(合计相符时)或V20收油表H列占比反推；期末不再逐罐取V2罐表(单罐=日报期末，多罐QD=0，实盘只认页面液位仪L)"}},
               "sides": {}}
     for label, mapping in sides.items():
         groups = {}
@@ -509,7 +541,7 @@ def main():
             # ★ 期初 D（与 V2 罐表彻底脱钩）：日报期初总额为唯一口径；
             #   多罐组仅用优化版 V20 罐表逐罐期初(col9) 作结构权重拆分（合计恒等日报期初，不均分）
             n = len(ts)
-            d_use = [rec.get("D", 0.0) for rec in recs]
+            d_use = [(rec.get("W") if rec.get("W") else rec.get("D", 0.0)) for rec in recs]
             if D_tot > 0:
                 if sum(d_use) <= 0:
                     d_use = [rec.get("QD", 0.0) for rec in recs]
