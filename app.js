@@ -68,7 +68,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261224v';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261224w';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -1459,7 +1459,7 @@ function genSheet() {
       h += `<tr><td class="sub" colspan="2">小计</td>
         <td class="sub">${fmt(sd)}</td><td class="sub" id="subE-${si}_${oi}"${anyCut?' title="当月进货已按入库核对手动剔除当天进货"':''}>${fmt(se)}${anyCut?' <span class="adj-flag manual">手动剔除</span>':''}</td><td class="sub">${fmt(sf)}</td><td class="sub">${fmt(sg)}</td>
         <td class="sub"></td><td class="sub"></td><td class="sub">${fmtP(PUMP_IN?sj:null)}</td>
-        <td class="sub" id="subK-${si}_${oi}">${fmtP(PUMP_IN?sk:null)}</td><td class="sub">${fmtP(sl)}</td><td class="sub" id="subM-${si}_${oi}">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
+        <td class="sub" id="subK-${si}_${oi}">${fmtP(PUMP_IN?sk:null)}</td><td class="sub" id="subL-${si}_${oi}">${fmtP(sl)}</td><td class="sub" id="subM-${si}_${oi}">${(sl!=null&&PUMP_IN)?fmt(r2(sl-sk)):'—'}</td></tr>`;
     }
     h += `<tr class="sign"><td colspan="13"><div class="sign-row">
         <span class="sign-item"><label>盘点人</label><i></i></span>
@@ -1530,9 +1530,11 @@ function refreshSubtotal(side) {
     const sl = haveAllL ? r2(gts.reduce((a,t)=>a+LVALUES[`${side}|${t.tank}`],0)) : null;
     const eEl = document.getElementById(`subE-${si}_${oi}`);
     const kEl = document.getElementById(`subK-${si}_${oi}`);
+    const lEl = document.getElementById(`subL-${si}_${oi}`);   // 小计·期末库存（同组的 L 全填齐才显示，否则 —，与盈亏列口径一致）
     const mEl = document.getElementById(`subM-${si}_${oi}`);
     if (eEl) { eEl.innerHTML = fmt(se) + (anyCut?' <span class="adj-flag manual">手动剔除</span>':''); eEl.title = anyCut?'当月进货已按入库核对手动剔除当天进货':''; }
     if (kEl) kEl.textContent = PUMP_IN ? fmtP(sk) : '—';
+    if (lEl) lEl.textContent = sl != null ? fmt(sl) : '—';
     if (mEl) mEl.textContent = (sl!=null&&PUMP_IN) ? fmt(r2(sl-sk)) : '—';
   });
 }
@@ -1606,8 +1608,9 @@ async function loadSnapshot(code) {
 // 打印前强制按当前状态重算总览与抽盘表：保证打印预览/纸质与屏幕显示完全一致
 window.addEventListener('beforeprint', () => {
   if (!DATA) return;
+  // 分开兜底：任一段异常都不能连累抽盘表重算，否则打印出来的会是过时的 DOM（小计期末库存还是 — 等）
+  try { renderDash(); } catch (e) {}
   try {
-    renderDash();
     window.__sheetScroll = false; genSheet(); window.__sheetScroll = true;
   } catch (e) {}
 });
