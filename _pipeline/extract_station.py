@@ -70,6 +70,7 @@ def num(s):
         return 0.0
 
 r2 = lambda x: round(x + 1e-9, 2)
+fmt0 = lambda x: ("%.2f" % x)
 
 def alloc_amounts(total, weights):
     """按权重把合计拆到各罐，四舍五入到 2 位并保证 Σ拆分 == 合计（差额落在最大权重项）。"""
@@ -182,13 +183,16 @@ def main():
     print(f"[泵码] 探测块数={len(block_rows)} 日号{day}块首行={block_start} 期初行2~{init_end} 数据行{block_start+2}~{nxt-1}")
 
     def pump(M, side_label, rows):
+        # ★ 2026-12-24 换主板/换品号（两段泵码叠加）：同日块内同一枪号可出现两次
+        #   （主区旧表 + 块尾 8 行/期初区红区新表；如洋县 12-17 换板 枪1-8）。
+        #   不能后值覆盖前值，按出现顺序收集为段列表 [旧段, 新段]，后续分段相减再相加。
         gn, qt = (1, 7) if side_label == "西（南）" else (10, 16)
         out = {}
         for r in rows:
             g = M.get((r, gn), "").strip()
             v = num(M.get((r, qt), ""))
             if g and g != "0" and v:
-                out[g] = v
+                out.setdefault(g, []).append(v)
         return out
 
     init_pump = {s: pump(p_init, s, range(2, init_end + 1)) for s in sides}
@@ -541,9 +545,38 @@ def main():
             sp = split[tank]
             guns = []
             for g in info["guns"]:
-                h = init_pump[label].get(g, 0.0)
-                i = end_pump[label].get(g, h)
-                guns.append({"gun_no": g, "H": r2(h), "I": r2(i), "J": r2(i - h), "G": 0.0})
+                hl = init_pump[label].get(g, [])
+                il = end_pump[label].get(g, [])
+                # 分段口径：正常枪 1 段（旧=新，Jprev=0）；换主板枪 2 段：
+                #   J = Σ(期末段_k − 期初段_k) = Jprev(旧表段) + (I − H)(新表段)
+                #   H/I 存新表段（起泵码/期末止泵码），Hprev/Iprev 存旧表段，Jprev=旧表段走字
+                hp = ip = 0.0; jprev = 0.0
+                if not hl and not il:
+                    h = i = 0.0
+                elif not il:
+                    h = i = hl[-1]
+                elif not hl:
+                    h = 0.0; i = il[-1]
+                elif len(hl) == len(il):
+                    hp, ip = hl[0], il[0]
+                    jprev = r2(sum(il[k] - hl[k] for k in range(len(hl) - 1)))
+                    h, i = hl[-1], il[-1]
+                elif len(il) > len(hl):
+                    hh, ii = hl, il[-len(hl):]
+                    hp, ip = hh[0], ii[0]
+                    jprev = r2(sum(ii[k] - hh[k] for k in range(len(hh) - 1)))
+                    h, i = hh[-1], ii[-1]
+                else:  # 新表段尚无读数（换板当日未起字）
+                    jprev = r2(sum(il[k] - hl[k] for k in range(len(il))))
+                    hp, ip = hl[0], il[0]
+                    h = i = hl[-1]
+                Jg = r2(jprev + (i - h))
+                gun = {"gun_no": g, "H": r2(h), "I": r2(i), "J": Jg, "G": 0.0}
+                if len(hl) > 1 or len(il) > 1 or jprev:
+                    gun.update({"Jprev": r2(jprev), "Hprev": r2(hp if hp else (hl[0] if hl else 0.0)),
+                                "Iprev": r2(ip if ip else (il[0] if il else 0.0))})
+                    print(f"[换板分段] {label} {tank} {oil} 枪{g}: 旧段 {fmt0(hp)}→{fmt0(ip)} 走字 {jprev} + 新段 {fmt0(h)}→{fmt0(i)} 走字 {r2(i-h)} = {Jg}")
+                guns.append(gun)
             Jt = r2(sum(x["J"] for x in guns))
             D, E, E_today = r2(sp["D"]), r2(sp["E"]), r2(sp["E_today"])
             F, Gv = r2(sp["F"]), r2(sp["G"])
