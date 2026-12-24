@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261223p';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261223q';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -197,7 +197,13 @@ $('btnFetch').addEventListener('click', fetchData);
 /* ---------- 汇总 ---------- */
 function tanksOf(side) { return Array.isArray(DATA.sides[side]) ? DATA.sides[side] : []; }
 // 期末未取（未导入流水 / 该枪周期不符）时返回 null，显示"—"，绝不拿快照 I 或 0 冒充期末
-function gunJ(g) { return (PUMP_IN && g.I != null) ? r2(g.I - (g.H || 0)) : null; }
+function gunJ(g) {
+  if (!(PUMP_IN && g.I != null)) return null;
+  // 换主板/换品号枪：旧表段走字 g.Jprev（数据包给）+ 新表段 (I−H)；普通枪 Jprev 缺省 0
+  // g.__jOld 仅在导入流水末笔仍是旧表读数时（换板当日新表未起字）临时替代 Jprev
+  const jp = (g.__jOld != null) ? g.__jOld : (Number(g.Jprev) || 0);
+  return r2(jp + g.I - (g.H || 0));
+}
 function tankK(t) {
   if (!PUMP_IN) return null;
   let j = 0, gg = 0;
@@ -346,7 +352,7 @@ function renderTree() {
             const warnTag = g.__warn ? `<span class="gun-warn" title="枪出与销量合计偏差超阈值，请复核">⚠复核</span>` : '';
             h += `<div class="gun-item${g.__warn?' gun-warn-row':''}"><span class="gun-no">${esc(g.gun_no)}# 枪${wrapTag}${warnTag}</span>
               <span class="gun-j">走字 <b>${fmtP(gunJ(g))}</b> L</span>
-              <span class="gun-pm">期初 ${fmt(g.H)} → 期末 ${fmtP(PUMP_IN?g.I:null)}</span></div>`;
+              <span class="gun-pm">期初 ${fmt(g.H)} → 期末 ${fmtP(PUMP_IN?g.I:null)}${Number(g.Jprev)>0?`　＋换板前 ${fmt(g.Jprev)}`:''}</span></div>`;
           });
           h += '</div>';
         }
@@ -747,11 +753,19 @@ function applyPumpsToData(station) {
     for (const t of tanksOf(side)) {
       for (const g of (t.guns||[])) {
         total++;
-        g.__mismatch=false; g.__warn=false; g.__wrapN=0; g.__rawPump=null; g.__fallback=false;
+        g.__mismatch=false; g.__warn=false; g.__wrapN=0; g.__rawPump=null; g.__fallback=false; g.__oldSeg=false; g.__jOld=null;
         const key = side+'|'+(String(g.gun_no).trim()+'号枪');
         const v = FLOW_PUMPS[key];
         if (v==null || !isFinite(Number(v))) { g.I=g.H; g.__fromFlow=false; noFlow++; continue; }
         const raw=Number(v), H=Number(g.H)||0;
+        // 换主板枪：若流水末笔仍是旧表读数（raw ≥ 旧表期初 Hprev，量级百万），说明新表尚未起字
+        //   → 只算旧表段 raw−Hprev，新段期末=新段期初（I=H）；普通枪无 Hprev 不走此支
+        const Hprev = g.Hprev != null ? Number(g.Hprev) : null;
+        const Iprev = g.Iprev != null ? Number(g.Iprev) : null;
+        if (Hprev != null && Hprev > 0 && raw >= Hprev && (Iprev == null || raw <= Iprev + 0.005)) {
+          g.__oldSeg = true; g.__jOld = r2(raw - Hprev);
+          g.I = r2(H); g.__rawPump = raw; g.__wrapN = 0; g.__fromFlow = true; updated++;
+        } else {
         let N=0, I2=raw;
         if (raw < H) { N=Math.round((H-raw)/BASE); I2=raw+N*BASE; }
         if (I2 < H) {
@@ -770,10 +784,11 @@ function applyPumpsToData(station) {
           g.I=r2(I2); g.__rawPump=raw; g.__wrapN=N; g.__fromFlow=true; updated++;
           if (N>0) { wrapped++; wrapList.push(`${esc(g.gun_no)}#(表盘${fmt(raw)}+${N}位)`); }
         }
-        // 交叉校验：J 与逐笔销量合计 sale_sum 比对，超阈值仅标黄提示，不拦截、不改数字
+        }
+        // 交叉校验：J（含换板前旧表段 Jprev）与逐笔销量合计 sale_sum 比对，超阈值仅标黄提示，不拦截、不改数字
         const sale=FLOW_SALE_SUMS[key];
         if (sale!=null && isFinite(Number(sale))) {
-          const J=r2(g.I-H), diff=Math.abs(J-Number(sale));
+          const J=r2(gunJ(g)), diff=Math.abs(J-Number(sale));
           const pct=Number(sale) ? diff/Math.abs(Number(sale)) : (diff?1:0);
           if (diff>2 || pct>0.005) {
             g.__warn=true; warnCount++;
