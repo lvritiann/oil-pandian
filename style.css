@@ -487,15 +487,18 @@ table.ptable tr.sign td{border-top:2px solid var(--gold-deep);text-align:left;he
   .psheet:last-of-type{break-after:auto;page-break-after:auto}
   .psheet h2{color:#111;font-size:15px;text-align:center;margin:0 0 6px}
   .psheet .sub{color:#333;font-size:11px;text-align:center;margin:0 0 8px}
-  table.ptable{width:100%!important;table-layout:fixed;font-size:10.5px}
-  table.ptable th,table.ptable td{border-color:#8A97A8;color:#111;height:20px;padding:2px 3px;overflow:hidden}
-  table.ptable thead th{background:#E8EFF7;color:#0F2744}
+  /* 打印版式自适应纸张宽度：字号随可打印宽度缩放（纵向 A4≈756px 也不裁数字），数字列不再截断 */
+  table.ptable{width:100%!important;table-layout:fixed;font-size:10.5px;font-size:min(10.5px, 1.1vw)}
+  table.ptable col.a{width:2.8%!important} table.ptable col.b{width:6%!important} table.ptable col.c{width:3%!important}
+  table.ptable th,table.ptable td{border-color:#8A97A8;color:#111;height:auto;min-height:18px;padding:2px 2px;overflow:hidden;white-space:nowrap;line-height:1.3}
+  table.ptable thead th{background:#E8EFF7;color:#0F2744;font-size:11px;font-size:min(11px, 1.15vw);white-space:normal}
   table.ptable thead th.grp{background:#0A4B8C;color:#fff}
   table.ptable td.oil{background:#E8EFF7;color:#0A4B8C}
   table.ptable td.tank,table.ptable td.gun{background:#FAFBFD;color:#334B68}
   table.ptable td.tankval{background:#FBFCFE;color:#111}
-  table.ptable td.sub{background:#E8EFF7;color:#111;font-weight:700;font-size:10px}
-  table.ptable input.L{border:none;background:transparent;color:#111;font-size:10.5px;width:100%}
+  table.ptable td.sub{background:#E8EFF7;color:#111;font-weight:700;font-size:10px;font-size:min(10px, 1.1vw)}
+  table.ptable input.L{border:none;background:transparent;color:#111;font-size:10.5px;font-size:min(10.5px, 1.1vw);width:100%}
+  table.ptable .adj-flag{font-size:7px;padding:1px 3px;margin-left:2px}
   table.ptable tr.sign td{border-top-color:#0F2744;color:#111;height:34px;padding:4px 8px}
   .sign-row{gap:6px}
   .sign-item{gap:4px}
