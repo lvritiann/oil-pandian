@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>高速延长成品油月度抽盘</title>
-<link rel="stylesheet" href="style.css?v=20261224r">
+<link rel="stylesheet" href="style.css?v=20261224s">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
@@ -160,10 +160,28 @@
     </div>
     <div class="card-body">
       <div id="inboundBar" class="inbound-bar" style="display:none"></div>
+      <div id="dsplitBar" class="inbound-bar dsplit-bar" style="display:none"></div>
       <div id="sheetArea"></div>
     </div>
   </section>
 
+</div>
+
+<!-- 期初拆分调整弹层（仅多罐组：罐间挪量、合计锁定；打印时隐藏） -->
+<div class="dmodal" id="dsplitModal" style="display:none" role="dialog" aria-modal="true" aria-labelledby="dsplitTitle">
+  <div class="dmodal-box">
+    <div class="dmodal-head">
+      <div class="dm-title" id="dsplitTitle">期初拆分调整</div>
+      <button type="button" class="dm-x" id="btnDClose" aria-label="关闭">✕</button>
+    </div>
+    <div class="dmodal-body" id="dsplitBody"></div>
+    <div class="dmodal-foot">
+      <button type="button" class="btn btn-ghost btn-sm" id="btnDReset">↺ 恢复自动拆分</button>
+      <span class="dm-spacer"></span>
+      <button type="button" class="btn btn-sm" id="btnDCancel">取消</button>
+      <button type="button" class="btn btn-primary btn-sm" id="btnDApply">✓ 应用到抽盘表</button>
+    </div>
+  </div>
 </div>
 
 <!-- 高级设置（折叠） -->
@@ -181,6 +199,6 @@
   </div>
 </details>
 
-<script src="app.js?v=20261224r"></script>
+<script src="app.js?v=20261224s"></script>
 </body>
 </html>
