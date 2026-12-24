@@ -20,6 +20,32 @@ let FLOW_LAST_TIME = ''; // 导入流水的末笔交易时间（原始基准，�
 // 只缓存用户填的期末库存 L 与入库核对剔除状态；流水泵码/照片等派生数据不缓存。
 let STATION_DRAFT = {};   // 站名 -> {LVALUES:{...}, IN_EXCLUDES:[...], AUDIT_TIME:''}
 let CUR_STATION = '';     // 当前已加载站名（用于换站时归档旧站草稿）
+// 液位仪读数 L 持久化（localStorage，按 站+会计月+快照日）：刷新/重开浏览器后仍在，
+// 不再"一刷新液位仪读数全清零"；快照日一变自动换键（与期初拆分调整同一失效口径）。
+function lStoreKey(station) {
+  const acct = (STATIC && STATIC.acct_month) || '';
+  const day = (DATA && DATA.meta && DATA.meta.snapshot_day != null) ? DATA.meta.snapshot_day : '';
+  return `pandian_l_v1:${station}:${acct}:${day}`;
+}
+function saveLStore() {
+  if (window.__snapMode) return;          // 快照模式只读，不写正常作业缓存
+  if (!CUR_STATION || !DATA) return;
+  try {
+    const k = lStoreKey(CUR_STATION);
+    if (Object.keys(LVALUES).length) localStorage.setItem(k, JSON.stringify(LVALUES));
+    else localStorage.removeItem(k);
+    // 清掉本站历史日期的残留键，避免 localStorage 越积越多
+    const pre = `pandian_l_v1:${CUR_STATION}:`;
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const kk = localStorage.key(i);
+      if (kk && kk.startsWith(pre) && kk !== k) localStorage.removeItem(kk);
+    }
+  } catch (e) {}
+}
+function loadLStore(station) {
+  if (window.__snapMode) return null;
+  try { return JSON.parse(localStorage.getItem(lStoreKey(station)) || 'null'); } catch (e) { return null; }
+}
 function saveDraft() {
   if (!CUR_STATION || !DATA) return;
   STATION_DRAFT[CUR_STATION] = {
@@ -27,10 +53,13 @@ function saveDraft() {
     EX: Array.from(IN_EXCLUDES),
     AT: AUDIT_TIME
   };
+  saveLStore();
 }
 function loadDraft(station) {
   const d = STATION_DRAFT[station];
-  LVALUES = d ? JSON.parse(JSON.stringify(d.L || {})) : {};
+  const ls = loadLStore(station);
+  // 本机持久化的读数优先（刷新后还在）；无持久化再看本次会话的站内草稿
+  LVALUES = ls ? ls : (d ? JSON.parse(JSON.stringify(d.L || {})) : {});
   IN_EXCLUDES = new Set(d && d.EX ? d.EX : []);
   AUDIT_TIME = (d && d.AT) ? d.AT : '';   // 换站恢复本站记忆时刻；无记忆则清空，默认由新站流水末笔回填
 }
@@ -39,7 +68,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261224u';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261224v';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -995,7 +1024,8 @@ function applyPumpsToData(station) {
     ${fallbackList.length?`<div class="fr-note">回退明细（流水泵码补齐后仍低于期初，判为无效）：${fallbackList.join('、')}</div>`:''}
     ${exclNote?`<div class="fr-note">不计入口径明细（备注）：${exclNote}（已剔除，不累加销量校验、不作泵码候选）</div>`:''}
     ${warnList.length?`<div class="fr-note fr-warn-note">⚠ 枪出与销量合计偏差超阈值（|差|&gt;2L 或 &gt;0.5%），仅提示复核、未改数字：${warnList.join('；')}</div>`:''}
-    <div class="fr-note">期末泵码 = 盘点时刻前最后一笔有效表盘值；倒挂时自动补齐百万位再算枪出。枪出 / 账面结存 / 盈亏已重算，下方抽盘表同步刷新。</div>`;
+    <div class="fr-note">期末泵码 = 盘点时刻前最后一笔有效表盘值；倒挂时自动补齐百万位再算枪出。枪出 / 账面结存 / 盈亏已重算，下方抽盘表同步刷新。</div>
+    ${Object.keys(LVALUES).length ? `<div class="fr-note">已自动套用已录入的液位仪读数 ${Object.keys(LVALUES).length} 个罐 → 盈亏列已按 M=L−K 算出（含刷新前录入的读数）。</div>` : ''}`;
   list.innerHTML = (FLOW_FILE_NAMES.length
     ? FLOW_FILE_NAMES.map(f => {
         const nm = typeof f === 'string' ? f : f.name;
@@ -1332,12 +1362,13 @@ $('btnApplyL').addEventListener('click', () => {
   });
   if (!applied) { alert('没有可落表的目标罐，请在识别结果里为每条读数选准目标罐'); return; }
   $('recogResult').style.display = 'none';
+  saveLStore();   // 导入即存本机：刷新不丢，导入流水后自动算盈亏
   genSheet();
   const ok = $('fetchMsg');
   ok.className = 'fetch-msg ' + (skipped ? 'err' : 'ok');
   ok.textContent = `✅ 已填入 ${applied} 个罐的期末库存`
     + (skipped ? `；${skipped} 条读数未选有效目标罐，请选准后重新填入` : '')
-    + `。M 盈亏已重算。`;
+    + (PUMP_IN ? '。M 盈亏已重算。' : '。⚠ 尚未导入泵码流水：账面结存 / 盈亏 暂显示 —，导入流水后自动算出（读数已存本机，刷新不丢）。');
 });
 async function loadUploads() {
   // 预留：读取已上传清单（流水/照片）用于本次抽盘关联
@@ -1346,6 +1377,12 @@ async function loadUploads() {
 /* ---------- 生成抽盘表（罐级合并，可打印） ---------- */
 let LVALUES = {};   // side|tank -> L
 let TANK_BY_KEY = {};   // side|tank -> {side, t}，供 onL 手填时实时重算修正值
+// 未导入流水时（tankCalc 的 K=null）枪出/账面/盈亏都算不出来，表内只会一片"—"。
+// 用独立提示条（#sheetPending，位于 #sheetArea 之外，不打扰 .psheet 结构/打印分页）说明原因与下一步。
+function updateSheetPending() {
+  const el = $('sheetPending'); if (!el) return;
+  el.style.display = (!DATA || PUMP_IN) ? 'none' : '';
+}
 function genSheet() {
   if (!DATA) return;
   $('sheetArea').style.display = 'block';
@@ -1434,6 +1471,7 @@ function genSheet() {
     h += `</tbody></table></div>`;
   }
   $('sheetArea').innerHTML = h;
+  updateSheetPending();
   renderInboundBar();   // 同步入库核对工具条的计数与按钮状态
   renderDSplitBar();    // 期初拆分调整工具条（仅多罐组）
   if (window.__sheetScroll !== false) $('sheetArea').scrollIntoView({behavior: 'smooth'});
@@ -1450,6 +1488,7 @@ function onL(el) {
   const val = el.value.replace(/,/g, '').trim();
   if (!val) { delete LVALUES[key]; }
   else { LVALUES[key] = parseFloat(val) || 0; }
+  saveLStore();   // 手填即存本机：刷新/重开浏览器后读数仍在，导入流水后盈亏自动套用
   const ref = TANK_BY_KEY[key];
   if (!ref) return;
   const c = tankCalc(ref.side, ref.t), cid = cssId(key);
@@ -1503,6 +1542,7 @@ function refreshSubtotal(side) {
    打开专用链接即自动选站→注入泵码(走既有倒挂补齐)→落液位仪→四数重算（M=L−K），
    直接得到可打印的抽盘表。不改变正常手动流程；无 snap 参数时行为与原来完全一致。 */
 async function loadSnapshot(code) {
+  window.__snapMode = true;   // 快照只读：不读写本机 L 缓存，避免与当日正常作业串
   const msg = $('fetchMsg');
   try {
     // 链接里用连字符(nansha-20261217)，文件名用下划线(snap_nansha_20261217.json)，统一归一化
