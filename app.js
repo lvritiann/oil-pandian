@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261223o';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261223p';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
