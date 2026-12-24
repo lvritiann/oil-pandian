@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261224r';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261224s';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -185,6 +185,7 @@ function afterLoad() {
   const rr = $('recogResult'); if (rr) rr.style.display = 'none';
   const pg = $('photoGrid'); if (pg) pg.innerHTML = '';
   const fl = $('flowList'); if (fl) fl.innerHTML = '';
+  restoreDAdj();   // 记录自动拆分期初 + 恢复本站当日的手工拆分调整（localStorage）
   showSteps();
   showDataNote(DATA.meta || {});
   renderDash();
@@ -283,6 +284,164 @@ function renderInboundBar() {
 function refreshAfterCut() {
   genSheet();          // 重算进列/账面/盈亏并重绘抽盘表
   renderInboundBar();  // 刷新工具条计数（genSheet 不重建工具条）
+}
+/* ---------- 期初拆分调整（仅多罐组：同类油品罐之间挪量，合计锁定不变） ----------
+   适用对象：数据包按「日报期初 × V20温度修正权重」做了拆分的多罐组（如 0# 每侧 2~3 罐）。
+   操作：在弹层里直接改各罐"目标期初"，或"补差"一键配平；合计必须等于锁定值才能应用。
+   结果：直接改 DATA 里各罐 D，账面 K / 盈亏 M / 总览卡 / 打印件同步重算；期初格打 ✎调整 标记。
+   持久化：localStorage 按 站+会计月+快照日 存，刷新/换站回来仍在；快照日一变自动失效。 */
+function dAdjStoreKey() {
+  const acct = (STATIC && STATIC.acct_month) || '';
+  const day = (DATA && DATA.meta && DATA.meta.snapshot_day != null) ? DATA.meta.snapshot_day : '';
+  const st = (DATA && DATA.meta && (DATA.meta.station_name || DATA.meta.station)) || '';
+  return `pandian_dadj_v1:${st}:${acct}:${day}`;
+}
+function splitGroups() {
+  if (!DATA) return [];
+  const out = [];
+  for (const side of Object.keys(DATA.sides)) {
+    const groups = {};
+    tanksOf(side).forEach(t => (groups[t.oil] = groups[t.oil] || []).push(t));
+    const oils = OIL_ORDER.slice();
+    Object.keys(groups).forEach(o => { if (oils.indexOf(o) < 0) oils.push(o); });
+    oils.forEach(oil => {
+      const ts = groups[oil];
+      if (ts && ts.length > 1) {
+        out.push({side, oil, zi: zoneLabel(side), tanks: ts,
+                  total: r2(ts.reduce((a, t) => a + (t.__Dauto != null ? t.__Dauto : (t.D || 0)), 0))});
+      }
+    });
+  }
+  return out;
+}
+function restoreDAdj() {
+  if (!DATA) return;
+  for (const side of Object.keys(DATA.sides)) for (const t of tanksOf(side)) {
+    t.__Dauto = r2(Number(t.D) || 0);
+    t.__dMan = false;
+  }
+  let raw = null;
+  try { raw = localStorage.getItem(dAdjStoreKey()); } catch (e) {}
+  if (!raw) return;
+  try {
+    const saved = JSON.parse(raw) || {};
+    for (const g of splitGroups()) {
+      const keys = g.tanks.map(t => `${g.side}|${t.tank}`);
+      if (!keys.some(k => saved[k] != null)) continue;
+      const vals = keys.map(k => Number(saved[k]));
+      const ok = vals.every(v => isFinite(v) && v >= 0) && Math.abs(r2(vals.reduce((a, v) => a + v, 0)) - g.total) <= 0.01;
+      if (!ok) { keys.forEach(k => delete saved[k]); continue; }
+      g.tanks.forEach((t, i) => { t.D = r2(vals[i]); t.__dMan = Math.abs(t.D - t.__Dauto) > 0.004; });
+    }
+  } catch (e) {}
+}
+function saveDAdj() {
+  if (!DATA) return;
+  try {
+    const st = {}; let any = false;
+    for (const side of Object.keys(DATA.sides)) for (const t of tanksOf(side)) {
+      if (t.__dMan) { st[`${side}|${t.tank}`] = r2(t.D); any = true; }
+    }
+    if (any) localStorage.setItem(dAdjStoreKey(), JSON.stringify(st));
+    else localStorage.removeItem(dAdjStoreKey());
+  } catch (e) {}
+}
+function renderDSplitBar() {
+  const bar = $('dsplitBar'); if (!bar) return;
+  if (!DATA) { bar.style.display = 'none'; return; }
+  const gs = splitGroups();
+  if (!gs.length) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  const adjN = gs.filter(g => g.tanks.some(t => t.__dMan)).length;
+  let h = `<div class="ib-title">⇄ 期初拆分调整 <span class="ib-sub">仅多罐组 · 罐间挪量、合计锁定不变 · 结果计入抽盘表与打印件</span></div><div class="ib-btns">`;
+  gs.forEach((g, i) => {
+    const adj = g.tanks.some(t => t.__dMan);
+    h += `<button type="button" class="btn btn-sm${adj ? '' : ' btn-ghost'}" data-g="${i}">${adj ? '✎ ' : ''}${esc(g.zi)} ${esc(g.oil)}（${g.tanks.length}罐）</button>`;
+  });
+  h += `</div><div class="ib-next">已手动调整 <b>${adjN}</b> 组 / 共 ${gs.length} 组</div>`;
+  bar.innerHTML = h;
+  bar.querySelectorAll('button[data-g]').forEach(b => { b.onclick = () => openDSplit(+b.dataset.g); });
+}
+function openDSplit(gi) {
+  const g = splitGroups()[gi]; if (!g) return;
+  const dlg = $('dsplitModal'); if (!dlg) return;
+  dlg.dataset.g = gi;
+  $('dsplitTitle').textContent = `期初拆分调整 · ${g.zi} ${g.oil}（${g.tanks.length} 罐）`;
+  let rows = '';
+  g.tanks.forEach((t, i) => {
+    const auto = t.__Dauto != null ? t.__Dauto : (t.D || 0);
+    const cur = r2(t.D != null ? t.D : auto);
+    rows += `<tr data-i="${i}"><td class="dm-tank">${esc(t.tank)}</td><td class="dm-auto">${fmt(auto)}</td><td class="dm-delta" id="dmD-${i}">${(cur - auto >= 0.005 ? '+' : '') + fmt(cur - auto)}</td><td><input class="dm-in" type="number" step="0.01" min="0" inputmode="decimal" value="${cur.toFixed(2)}" data-i="${i}"></td></tr>`;
+  });
+  $('dsplitBody').innerHTML = `<table class="dm-table"><thead><tr><th>罐号</th><th>系统自动拆分</th><th>手工调拨</th><th>目标期初（L，可直接改）</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="dm-foot"><div class="dm-sum">合计 <b id="dmSum">—</b> L / 锁定 <b>${fmt(g.total)}</b> L　·　<span id="dmGap" class="dm-gap">—</span></div>
+    <div class="dm-fix"><label>差额一键补到</label><select id="dmTo">${g.tanks.map((t, i) => `<option value="${i}">${esc(t.tank)}</option>`).join('')}</select><button type="button" class="btn btn-sm btn-ghost" id="dmFix">↳ 补差</button></div></div>
+    <div class="dm-hint">只允许同类油品罐之间挪量：合计恒等于锁定的 ${fmt(g.total)} L，且各罐不得为负。改完点「应用到抽盘表」，期初、账面结存、盈亏与打印件同步刷新（期初格带 ✎调整 标记）。系统自动拆分 = 日报期初按 V20 罐表 11-25 液位仪读数经交班温度 β 修正后的权重摊分。</div>`;
+  dlg.style.display = 'flex';
+  dlg.classList.add('show');
+  dlg.querySelectorAll('.dm-in').forEach(el => el.addEventListener('input', updateDSplitCalc));
+  $('dmFix').onclick = () => {
+    const gi2 = +dlg.dataset.g, gg = splitGroups()[gi2];
+    const ins = Array.from(dlg.querySelectorAll('.dm-in'));
+    const vals = ins.map(el => { const v = parseFloat(el.value); return isFinite(v) ? v : 0; });
+    const i = +$('dmTo').value;
+    const gap = r2(gg.total - vals.reduce((a, v) => a + v, 0));
+    const nv = r2(vals[i] + gap);
+    if (nv < 0) { const ge = $('dmGap'); ge.textContent = `差额 ${gap > 0 ? '+' : ''}${fmt(gap)} 不能全补到 ${gg.tanks[i].tank}（会变负）`; ge.className = 'dm-gap bad'; return; }
+    ins[i].value = nv.toFixed(2);
+    updateDSplitCalc();
+  };
+  $('btnDApply').onclick = () => applyDSplit(+dlg.dataset.g);
+  $('btnDReset').onclick = () => resetDSplit(+dlg.dataset.g);
+  $('btnDCancel').onclick = closeDSplit;
+  $('btnDClose').onclick = closeDSplit;
+  updateDSplitCalc();
+}
+function dsplitVals() {
+  const ins = Array.from(($('dsplitBody') || document).querySelectorAll('.dm-in'));
+  return ins.map(el => { const v = parseFloat(String(el.value).replace(/,/g, '')); return isFinite(v) ? v : 0; });
+}
+function updateDSplitCalc() {
+  const dlg = $('dsplitModal'); if (!dlg) return;
+  const g = splitGroups()[+dlg.dataset.g]; if (!g) return;
+  const vals = dsplitVals();
+  const sum = r2(vals.reduce((a, v) => a + v, 0));
+  const gap = r2(g.total - sum);
+  const neg = Array.from($('dsplitBody').querySelectorAll('.dm-in')).some(el => parseFloat(el.value) < 0);
+  const sumEl = $('dmSum'); if (sumEl) sumEl.textContent = fmt(sum);
+  const ge = $('dmGap');
+  const ok = Math.abs(gap) <= 0.01 && !neg;
+  if (ge) {
+    ge.textContent = ok ? '✓ 合计与锁定一致' : (neg ? '存在负数，不允许' : `差额 ${gap > 0 ? '+' : ''}${fmt(gap)} L（未平）`);
+    ge.className = 'dm-gap ' + (ok ? 'ok' : 'bad');
+  }
+  g.tanks.forEach((t, i) => {
+    const auto = t.__Dauto != null ? t.__Dauto : 0;
+    const dv = r2(vals[i] - auto);
+    const el = $(`dmD-${i}`);
+    if (el) { el.textContent = (dv >= 0.005 ? '+' : '') + fmt(dv); el.className = 'dm-delta ' + (dv > 0.004 ? 'pos' : (dv < -0.004 ? 'neg' : '')); }
+  });
+  const b = $('btnDApply'); if (b) b.disabled = !ok;
+}
+function applyDSplit(gi) {
+  const g = splitGroups()[gi]; if (!g) return;
+  const vals = dsplitVals();
+  const sum = r2(vals.reduce((a, v) => a + v, 0));
+  if (Math.abs(sum - g.total) > 0.01 || vals.some(v => v < 0)) { updateDSplitCalc(); return; }
+  g.tanks.forEach((t, i) => { t.D = r2(vals[i]); t.__dMan = Math.abs(t.D - t.__Dauto) > 0.004; });
+  saveDAdj(); closeDSplit(); refreshAfterDAdj();
+}
+function resetDSplit(gi) {
+  const g = splitGroups()[gi]; if (!g) return;
+  g.tanks.forEach(t => { t.D = t.__Dauto; t.__dMan = false; });
+  saveDAdj(); closeDSplit(); refreshAfterDAdj();
+}
+function closeDSplit() {
+  const dlg = $('dsplitModal'); if (dlg) { dlg.style.display = 'none'; dlg.classList.remove('show'); }
+}
+function refreshAfterDAdj() {
+  renderDash();
+  window.__sheetScroll = false; genSheet(); window.__sheetScroll = true;
 }
 function sumAll() {
   let D = 0, E = 0, F = 0, G = 0, J = 0, K = 0, guns = 0, tanks = 0;
@@ -1216,7 +1375,10 @@ function genSheet() {
           if (gi === 0) {
             // 进货列：手动剔除时显示调整后进列（title 保留原始进货值）
             const eTitle = c.manualCut ? ` title="当月进货 ${fmt(t.E)} L，已按入库核对剔除当天进货 ${fmt(c.cut)} L"` : '';
-            h += `<td class="tankval" rowspan="${ng}">${fmt(t.D)}</td><td class="tankval${c.manualCut?' corrected':''}" id="E-${cid}" rowspan="${ng}"${eTitle}>${fmt(c.Eadj)}</td>`
+            const dMan = t.__dMan && t.__Dauto != null && Math.abs((t.D || 0) - t.__Dauto) > 0.004;
+            const dTitle = dMan ? ` title="系统自动拆分 ${fmt(t.__Dauto)} L → 手工调整 ${fmt(t.D)} L（组内合计不变）"` : '';
+            const dTag = dMan ? `<span class="adj-flag">✎调整</span>` : '';
+            h += `<td class="tankval${dMan?' corrected':''}" rowspan="${ng}"${dTitle}>${fmt(t.D)}${dTag}</td><td class="tankval${c.manualCut?' corrected':''}" id="E-${cid}" rowspan="${ng}"${eTitle}>${fmt(c.Eadj)}</td>`
                + `<td class="tankval" rowspan="${ng}">${fmt(t.F||0)}</td><td class="tankval" rowspan="${ng}">${fmt(Gt)}</td>`;
           }
           const wrapTitle = g.__wrapN>0 ? ` title="表盘原值 ${fmt(g.__rawPump)}，补齐 ${g.__wrapN} 位（+${g.__wrapN}×10⁶L）"` : '';
@@ -1259,6 +1421,7 @@ function genSheet() {
   }
   $('sheetArea').innerHTML = h;
   renderInboundBar();   // 同步入库核对工具条的计数与按钮状态
+  renderDSplitBar();    // 期初拆分调整工具条（仅多罐组）
   if (window.__sheetScroll !== false) $('sheetArea').scrollIntoView({behavior: 'smooth'});
 }
 function cssId(s) { return s.replace(/[^A-Za-z0-9]/g, '_'); }
