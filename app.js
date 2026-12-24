@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261224s';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261224t';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -176,7 +176,7 @@ function afterLoad() {
   // 抹掉数据包自带的期末泵码快照——读取阶段期末一律为空，只能由导入流水产生；
   // 但保留为 __snapI（日报期末泵码），仅在流水末笔泵码明显无效（如泵码列缺失回填销量）时回退兜底
   for (const side of Object.keys(DATA.sides)) {
-    for (const t of tanksOf(side)) { for (const g of (t.guns || [])) {
+    for (const t of tanksOf(side)) { t.__side = side; for (const g of (t.guns || [])) {
       g.__snapI = (g.I != null && isFinite(Number(g.I))) ? Number(g.I) : null;
       g.I = null;
     } }
@@ -205,11 +205,35 @@ function gunJ(g) {
   const jp = (g.__jOld != null) ? g.__jOld : (Number(g.Jprev) || 0);
   return r2(jp + g.I - (g.H || 0));
 }
-function tankK(t) {
+// 入库核对剔除状态（总览/卡片/抽盘表/打印统一口径）：被手动剔除当天进货时 Eadj=E−cut
+function cutState(side, t, j, gg) {
+  const key = side + '|' + t.tank;
+  const E = r2(t.E || 0), E_today = r2(t.E_today || 0);
+  let Eadj = E, cut = 0, manualCut = false;
+  if (IN_EXCLUDES.has(key) && E_today > 0) {
+    // 进货不能为负：最多把当月进货剔到 0
+    cut = Math.min(E_today, Math.max(0, E));
+    Eadj = r2(Math.max(0, E - cut));
+    // 账面结存不能为负：若剔除后账面<0，少剔 |kMan| 使账面刚好为 0
+    const kMan = PUMP_IN ? r2((t.D || 0) + Eadj + (t.F || 0) + gg - j) : null;
+    if (kMan != null && kMan < 0) {
+      cut = r2(Math.max(0, cut + kMan));
+      Eadj = r2(Math.max(0, E - cut));
+    }
+    manualCut = true;
+  }
+  return {E, E_today, Eadj, cut, manualCut};
+}
+// 账面结存（罐级）——与 tankCalc 同口径（含入库核对剔除），供总览 KPI/卡片/分区合计使用
+function tankK(t, side) {
   if (!PUMP_IN) return null;
+  side = side || t.__side || '';
   let j = 0, gg = 0;
   (t.guns || []).forEach(g => { j += gunJ(g) || 0; gg += (g.G || 0); });
-  return r2((t.D || 0) + (t.E || 0) + (t.F || 0) + gg - j);
+  const cs = cutState(side, t, j, gg);
+  let K = r2((t.D || 0) + cs.Eadj + (t.F || 0) + gg - j);
+  if (cs.manualCut && K < 0) K = 0;
+  return K;
 }
 
 /* ---------- 四数口径结算（用户 2026-12-23 拍板：M 永远 = L − K，无自动修正） ----------
@@ -226,26 +250,14 @@ function tankCalc(side, t) {
   const key = side + '|' + t.tank;
   let j = 0, gg = 0;
   (t.guns || []).forEach(g => { j += gunJ(g) || 0; gg += (g.G || 0); });
-  const E = r2(t.E || 0), E_today = r2(t.E_today || 0);
-  let Eadj = E, cut = 0, manualCut = false, reason = '';
-  if (IN_EXCLUDES.has(key) && E_today > 0) {
-    // 进货不能为负：最多把当月进货剔到 0
-    cut = Math.min(E_today, Math.max(0, E));
-    Eadj = r2(Math.max(0, E - cut));
-    // 账面结存不能为负：若剔除后账面<0，少剔 |kMan| 使账面刚好为 0
-    const kMan = PUMP_IN ? r2((t.D || 0) + Eadj + (t.F || 0) + gg - j) : null;
-    if (kMan != null && kMan < 0) {
-      cut = r2(Math.max(0, cut + kMan));
-      Eadj = r2(Math.max(0, E - cut));
-    }
-    manualCut = true;
-    reason = `入库核对：已手动剔除本罐当天入库 ${fmt(cut)} L（从进列扣除，账面与损益同步重算；账面不为负）`;
-  }
-  let K = PUMP_IN ? r2((t.D || 0) + Eadj + (t.F || 0) + gg - j) : null;
+  const cs = cutState(side, t, j, gg);
+  let K = PUMP_IN ? r2((t.D || 0) + cs.Eadj + (t.F || 0) + gg - j) : null;
+  const manualCut = cs.manualCut, cut = cs.cut;
   if (manualCut && K != null && K < 0) K = 0;   // 极端兜底：剔除后账面不为负
+  const reason = manualCut ? `入库核对：已手动剔除本罐当天入库 ${fmt(cut)} L（从进列扣除，账面与损益同步重算；账面不为负）` : '';
   const L = LVALUES[key] != null ? LVALUES[key] : null;
   return {K, M: (L != null && K != null) ? r2(L - K) : null,
-          Eadj, E_today, cut, manualCut, reason};
+          Eadj: cs.Eadj, E_today: cs.E_today, cut, manualCut, reason};
 }
 /* ---------- 入库核对：多轮逐笔剔除当天入库（全站通用） ----------
    默认信任系统拉取的当天入库（进列不动）；不确定时点"剔除一笔"，
@@ -282,6 +294,7 @@ function renderInboundBar() {
   if (b3) b3.onclick = () => { IN_EXCLUDES.clear(); refreshAfterCut(); };
 }
 function refreshAfterCut() {
+  renderDash();        // 总览 KPI/卡片与抽盘表同口径（含剔除），避免"屏幕合计 vs 打印"不一致
   genSheet();          // 重算进列/账面/盈亏并重绘抽盘表
   renderInboundBar();  // 刷新工具条计数（genSheet 不重建工具条）
 }
@@ -338,11 +351,12 @@ function restoreDAdj() {
 function saveDAdj() {
   if (!DATA) return;
   try {
-    const st = {}; let any = false;
-    for (const side of Object.keys(DATA.sides)) for (const t of tanksOf(side)) {
-      if (t.__dMan) { st[`${side}|${t.tank}`] = r2(t.D); any = true; }
+    const st = {};
+    for (const g of splitGroups()) {
+      if (!g.tanks.some(t => t.__dMan)) continue;   // 整组存：未改的那几罐也存，刷新后才能按组校验恢复
+      g.tanks.forEach(t => { st[`${g.side}|${t.tank}`] = r2(t.D); });
     }
-    if (any) localStorage.setItem(dAdjStoreKey(), JSON.stringify(st));
+    if (Object.keys(st).length) localStorage.setItem(dAdjStoreKey(), JSON.stringify(st));
     else localStorage.removeItem(dAdjStoreKey());
   } catch (e) {}
 }
@@ -450,7 +464,7 @@ function sumAll() {
       tanks++;
       D += t.D || 0; E += t.E || 0; F += t.F || 0;
       (t.guns || []).forEach(g => { G += g.G || 0; J += gunJ(g) || 0; guns++; });
-      K += tankK(t) || 0;
+      K += tankK(t, side) || 0;
     }
   }
   return {D: r2(D), E: r2(E), F: r2(F), G: r2(G), J: PUMP_IN ? r2(J) : null, K: PUMP_IN ? r2(K) : null, guns, tanks};
@@ -479,7 +493,7 @@ function renderTree() {
   sides.forEach(side => {
     const tanks = tanksOf(side);
     const zi = zoneLabel(side) + '区';
-    const sk = r2(tanks.reduce((a,t)=>a+(tankK(t)||0),0));
+    const sk = r2(tanks.reduce((a,t)=>a+(tankK(t, side)||0),0));
     const ng = tanks.reduce((a,t)=>a+(t.guns||[]).length,0);
     h += `<div class="zone-block"><div class="zone-title"><span>${esc(zi)}</span><span class="zone-sum">${tanks.length} 罐 · ${ng} 枪 · 账面 ${fmtP(PUMP_IN?sk:null)} L</span></div>`;
     h += '<div class="tank-cards">';
@@ -487,7 +501,7 @@ function renderTree() {
     const groups = {}; tanks.forEach(t => (groups[t.oil] = groups[t.oil] || []).push(t));
     OIL_ORDER.filter(o => groups[o]).forEach(oil => {
       groups[oil].forEach(t => {
-        const K = tankK(t);
+        const K = tankK(t, side);
         const tj = r2((t.guns||[]).reduce((a,g)=>a+(gunJ(g)||0),0));
         const key = `${side}|${t.tank}`;
         const open = EXPANDED.has(key);
@@ -1542,6 +1556,15 @@ async function loadSnapshot(code) {
     console.error(e);
   }
 }
+
+// 打印前强制按当前状态重算总览与抽盘表：保证打印预览/纸质与屏幕显示完全一致
+window.addEventListener('beforeprint', () => {
+  if (!DATA) return;
+  try {
+    renderDash();
+    window.__sheetScroll = false; genSheet(); window.__sheetScroll = true;
+  } catch (e) {}
+});
 
 /* ---------- 启动 ---------- */
 initRecogUrl();
