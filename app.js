@@ -39,7 +39,7 @@ let API = '';                      // 可选实时 API（腾讯云/本机）；�
 let STATIC = null;                 // GitHub 数据包 {generated_at, stations:{站名:{meta,sides}}}
 let DATA = null, STATIONS = [], EXPANDED = new Set();
 let JUST_OPENED = null;               // 刚展开的节点 → 其子行播放入场动画
-const DATA_URL = 'data/pandian_data.json?v=20261224t';   // 同仓库相对路径（本地与 Pages 均可用）
+const DATA_URL = 'data/pandian_data.json?v=20261224u';   // 同仓库相对路径（本地与 Pages 均可用）
 
 /* ---------- 初始化 ---------- */
 async function ping() {
@@ -1438,7 +1438,13 @@ function genSheet() {
   renderDSplitBar();    // 期初拆分调整工具条（仅多罐组）
   if (window.__sheetScroll !== false) $('sheetArea').scrollIntoView({behavior: 'smooth'});
 }
-function cssId(s) { return s.replace(/[^A-Za-z0-9]/g, '_'); }
+// DOM id 编码：非字母数字一律转成 _hex_（中文也编码），否则"西（南）|1#罐"与"东（北）|1#罐"都会变成 _____1__ 而撞 id，
+// 导致在页面手填东侧液位仪时 onL 的 getElementById 命中西侧同格，把西侧进货/账面结存改成东侧的值。
+function cssId(s) {
+  let out = '';
+  for (const ch of String(s)) out += /[A-Za-z0-9]/.test(ch) ? ch : '_' + ch.codePointAt(0).toString(16) + '_';
+  return out;
+}
 function onL(el) {
   const key = el.dataset.key;
   const val = el.value.replace(/,/g, '').trim();
