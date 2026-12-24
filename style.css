@@ -472,7 +472,7 @@ table.ptable tr.sign td{border-top:2px solid var(--gold-deep);text-align:left;he
   /* 只打印盘点表：隐藏抽盘表以外的所有内容（display:none 不占位，杜绝尾部空白页）。
      注意 #cardStep4 嵌在 div.page 内，不能整块隐藏 .page，须逐项隐藏其余分支。 */
   header.topbar,.advanced,#cardStep1,#cardStep2,#cardStep3,
-  #cardStep4 .card-head,#cardStep4 .head-actions,#inboundBar{display:none!important}
+  #cardStep4 .card-head,#cardStep4 .head-actions,#inboundBar,#dsplitBar,#dsplitModal{display:none!important}
   .page{display:block!important;margin:0!important;padding:0!important;width:100%!important;
     max-width:none!important;position:static!important}
   #cardStep4{display:block!important;position:static!important;margin:0!important;padding:0!important;
@@ -503,3 +503,37 @@ table.ptable tr.sign td{border-top:2px solid var(--gold-deep);text-align:left;he
   .sign-item i{height:14px;border-bottom-color:#334B68}
   th,td{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
+
+
+/* ============ 期初拆分调整（仅多罐组：罐间挪量、合计锁定） ============ */
+.dsplit-bar{border-color:rgba(231,200,138,.35);background:rgba(231,200,138,.06)}
+.dsplit-bar .ib-btns .btn-sm{padding:5px 10px;font-size:11.5px}
+.dmodal{position:fixed;inset:0;z-index:9999;background:rgba(4,8,14,.66);display:none;align-items:center;justify-content:center;padding:18px;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+.dmodal.show{display:flex}
+.dmodal-box{width:min(700px,100%);max-height:88vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.55);color:var(--text)}
+.dmodal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line)}
+.dm-title{font-family:var(--serif);font-size:17px;color:var(--gold-bright);letter-spacing:.02em}
+.dm-x{background:none;border:none;color:var(--muted);font-size:16px;cursor:pointer;padding:4px 8px;border-radius:6px}
+.dm-x:hover{color:var(--text);background:rgba(255,255,255,.06)}
+.dmodal-body{padding:16px 20px}
+.dm-table{width:100%;border-collapse:collapse;font-size:13px}
+.dm-table th{font-weight:600;font-size:11.5px;color:var(--muted);text-align:right;padding:6px 8px;border-bottom:1px solid var(--line)}
+.dm-table th:first-child{text-align:left}
+.dm-table td{padding:7px 8px;border-bottom:1px solid var(--line-soft);text-align:right;font-family:var(--mono)}
+.dm-table td.dm-tank{text-align:left;font-family:inherit;color:var(--text-mid)}
+.dm-table td.dm-auto{color:var(--muted)}
+.dm-table td.dm-delta.pos{color:var(--ok)}
+.dm-table td.dm-delta.neg{color:var(--bad)}
+.dm-in{width:130px;text-align:right;background:var(--input-bg);border:1px solid var(--line);border-radius:7px;color:var(--text);font-family:var(--mono);font-size:13px;padding:6px 8px}
+.dm-in:focus{outline:none;border-color:var(--gold);box-shadow:0 0 0 2px var(--gold-glow)}
+.dm-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 18px;margin-top:14px}
+.dm-sum{font-size:12.5px;color:var(--text-mid)}
+.dm-sum b{font-family:var(--mono);color:var(--gold-bright)}
+.dm-gap{font-weight:600}
+.dm-gap.ok{color:var(--ok)}
+.dm-gap.bad{color:var(--bad)}
+.dm-fix{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.dm-fix select{background:var(--input-bg);border:1px solid var(--line);color:var(--text);border-radius:7px;padding:5px 8px;font-size:12px}
+.dm-hint{margin-top:12px;font-size:11.5px;line-height:1.7;color:var(--muted)}
+.dmodal-foot{display:flex;align-items:center;gap:10px;padding:14px 20px;border-top:1px solid var(--line)}
+.dm-spacer{flex:1}
